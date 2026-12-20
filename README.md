@@ -20,6 +20,7 @@ Virtual machines work.
 
 ## Download
 
+Releases start with 0.3.0. Until then, build from source.
 Get the latest version from the [GitHub Releases page](https://github.com/BeastVoid/kua/releases).
 Versions below 1.0 are pre-releases.
 
@@ -27,6 +28,14 @@ Versions below 1.0 are pre-releases.
 tar -xzf KUA-*-x86_64.tar.gz
 ./kua
 ```
+
+## Languages
+
+English and Spanish. KUA follows the system language and uses English for any other one.
+To try a translation: `LANGUAGE=es ./target/release/kua`.
+
+To add a language, copy `crates/app/lang/es`, translate the `msgstr` lines of `kua.po` and add
+the language code to `TRANSLATIONS` in `crates/app/src/language.rs`.
 
 ## Build from source
 
