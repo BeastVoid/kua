@@ -6,4 +6,4 @@ mod disk;
 
 pub use apt::AptBackend;
 pub use command::{CommandOutput, CommandRunner, SystemRunner};
-pub use disk::disk_space;
+pub use disk::{boot_files, disk_space};

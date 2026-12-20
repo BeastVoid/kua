@@ -8,10 +8,13 @@ use crate::{Backend, Kernel};
 
 const MIB: u64 = 1024 * 1024;
 
-/// Free space needed for the kernel image and its initramfs.
+/// Free space needed in `/boot` when it cannot be estimated from the running kernel.
 pub const BOOT_SPACE: u64 = 200 * MIB;
-/// Free space needed for the kernel modules and headers.
-pub const ROOT_SPACE: u64 = 1024 * MIB;
+/// The least free space needed in `/boot`, however small the running kernel is.
+pub const MIN_BOOT_SPACE: u64 = 100 * MIB;
+/// Free space needed for the packages of a kernel, with its headers, plus the
+/// temporary files of the initramfs and of the DKMS drivers.
+pub const ROOT_SPACE: u64 = 1536 * MIB;
 
 /// Free space of the filesystems used by kernel packages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +25,13 @@ pub struct DiskSpace {
     pub root_free: u64,
 }
 
+/// A file in `/boot`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootFile {
+    pub name: String,
+    pub size: u64,
+}
+
 /// What is known about the system before a change.
 #[derive(Debug, Clone)]
 pub struct Facts {
@@ -29,6 +39,37 @@ pub struct Facts {
     pub running_release: String,
     pub installed: Vec<Kernel>,
     pub disk: Option<DiskSpace>,
+    /// Used to estimate the size of a new kernel.
+    pub boot_files: Vec<BootFile>,
+}
+
+/// Estimates the space a new kernel needs in `/boot` from the running one.
+///
+/// The new kernel image, map and config are added to two initramfs files, as the new
+/// one is built next to a temporary copy. A quarter is added as margin.
+/// Falls back to [`BOOT_SPACE`] if the files of the running kernel are not found.
+pub fn boot_estimate(files: &[BootFile], release: &str) -> u64 {
+    let (mut kernel, mut initramfs, mut found) = (0, 0, false);
+    for file in files {
+        // `initramfs-<release>.img` on Fedora and Arch, `initrd.img-<release>` on Debian.
+        let name = file.name.strip_suffix(".img").unwrap_or(&file.name);
+        let Some(rest) = name.strip_suffix(release) else {
+            continue;
+        };
+        match rest {
+            "vmlinuz-" => {
+                kernel += file.size;
+                found = true;
+            }
+            "System.map-" | "config-" => kernel += file.size,
+            "initrd.img-" | "initramfs-" => initramfs += file.size,
+            _ => {}
+        }
+    }
+    if !found || initramfs == 0 {
+        return BOOT_SPACE;
+    }
+    ((kernel + 2 * initramfs) / 4 * 5).max(MIN_BOOT_SPACE)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,7 +185,8 @@ fn check_install(backend: &dyn Backend, facts: &Facts, kernel: &Kernel, report: 
         report.blocks.push(Problem::AlreadyInstalled);
         return;
     }
-    check_space(facts.disk, report);
+    let boot_needed = boot_estimate(&facts.boot_files, &facts.running_release);
+    check_space(facts.disk, boot_needed, report);
 
     let running = facts
         .installed
@@ -155,7 +197,7 @@ fn check_install(backend: &dyn Backend, facts: &Facts, kernel: &Kernel, report: 
     }
 }
 
-fn check_space(disk: Option<DiskSpace>, report: &mut Report) {
+fn check_space(disk: Option<DiskSpace>, boot_needed: u64, report: &mut Report) {
     let Some(disk) = disk else {
         report.warnings.push(Problem::SpaceUnknown);
         return;
@@ -169,10 +211,10 @@ fn check_space(disk: Option<DiskSpace>, report: &mut Report) {
     };
 
     let problem = if disk.boot_separate {
-        low(Mount::Boot, disk.boot_free, BOOT_SPACE)
+        low(Mount::Boot, disk.boot_free, boot_needed)
             .or_else(|| low(Mount::Root, disk.root_free, ROOT_SPACE))
     } else {
-        low(Mount::BootAndRoot, disk.root_free, BOOT_SPACE + ROOT_SPACE)
+        low(Mount::BootAndRoot, disk.root_free, boot_needed + ROOT_SPACE)
     };
     report.blocks.extend(problem);
 }
@@ -224,7 +266,70 @@ mod tests {
                 boot_separate: true,
                 root_free: 20_000 * MIB,
             }),
+            boot_files: Vec::new(),
         }
+    }
+
+    fn boot_file(name: &str, size: u64) -> BootFile {
+        BootFile {
+            name: name.to_string(),
+            size,
+        }
+    }
+
+    /// The sizes measured on Ubuntu and Fedora virtual machines.
+    #[test]
+    fn estimates_the_boot_space_from_the_running_kernel() {
+        let ubuntu = [
+            boot_file("vmlinuz-7.3.0-15-generic", 17_820_040),
+            boot_file("initrd.img-7.3.0-15-generic", 41_620_374),
+            boot_file("System.map-7.3.0-15-generic", 12_092_475),
+            boot_file("config-7.3.0-15-generic", 310_827),
+            boot_file("initrd.img-7.3.0-9-generic", 90_000_000),
+        ];
+        let needed = boot_estimate(&ubuntu, "7.3.0-15-generic");
+        assert_eq!(needed / MIB, 135);
+
+        let fedora = [
+            boot_file("vmlinuz-7.2.11-300.fc45.x86_64", 19_024_232),
+            boot_file("initramfs-7.2.11-300.fc45.x86_64.img", 55_924_695),
+            boot_file("System.map-7.2.11-300.fc45.x86_64", 12_510_937),
+            // The rescue image is not rebuilt for a new kernel.
+            boot_file("initramfs-0-rescue-4d518b.img", 274_724_947),
+        ];
+        assert_eq!(boot_estimate(&fedora, "7.2.11-300.fc45.x86_64") / MIB, 170);
+    }
+
+    #[test]
+    fn estimates_at_least_the_minimum_and_falls_back_when_unknown() {
+        let tiny = [
+            boot_file("vmlinuz-1.0", 1000),
+            boot_file("initramfs-1.0.img", 1000),
+        ];
+        assert_eq!(boot_estimate(&tiny, "1.0"), MIN_BOOT_SPACE);
+        // The files of Arch kernels do not contain the release.
+        let arch = [boot_file("vmlinuz-linux-cachyos", 18_031_104)];
+        assert_eq!(boot_estimate(&arch, "7.3.9-2-cachyos"), BOOT_SPACE);
+        assert_eq!(boot_estimate(&[], "7.3.9-2-cachyos"), BOOT_SPACE);
+    }
+
+    #[test]
+    fn blocks_with_the_estimated_space() {
+        let mut facts = facts(&[RUNNING]);
+        facts.boot_files = vec![
+            boot_file("vmlinuz-7.3.0-15-generic", 100 * MIB),
+            boot_file("initrd.img-7.3.0-15-generic", 100 * MIB),
+        ];
+        // (100 + 2 * 100) MiB plus a quarter.
+        let needed = 375 * MIB;
+        facts.disk.as_mut().unwrap().boot_free = needed - 1;
+        let report = run(&facts, Operation::Install(&NEW_KERNEL));
+        assert!(matches!(
+            report.blocks[..],
+            [Problem::LowSpace { needed: n, .. }] if n == needed
+        ));
+        facts.disk.as_mut().unwrap().boot_free = needed;
+        assert!(run(&facts, Operation::Install(&NEW_KERNEL)).is_allowed());
     }
 
     fn run(facts: &Facts, operation: Operation) -> Report {

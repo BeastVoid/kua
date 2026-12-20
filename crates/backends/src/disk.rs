@@ -1,8 +1,29 @@
 //! Free disk space, for the safety checks.
 
-use kua_core::{BackendError, DiskSpace};
+use std::fs;
+use std::path::Path;
+
+use kua_core::{BackendError, BootFile, DiskSpace};
 
 use crate::CommandRunner;
+
+/// The files of `dir`, normally `/boot`, with their sizes. Unreadable ones are skipped.
+pub fn boot_files(dir: &Path) -> Vec<BootFile> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            // Follows links, so that `vmlinuz` is the size of the kernel it points to.
+            let metadata = fs::metadata(entry.path()).ok().filter(|m| m.is_file())?;
+            Some(BootFile {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                size: metadata.len(),
+            })
+        })
+        .collect()
+}
 
 const DF: &str = "/usr/bin/df";
 
@@ -65,6 +86,25 @@ mod tests {
         let output =
             format!("{HEADER}/dev/sda2 9000 1000 8000 11% /\n/dev/sda2 9000 1000 8000 11% /\n");
         assert!(!parse(&output).unwrap().boot_separate);
+    }
+
+    #[test]
+    fn lists_the_files_with_their_sizes() {
+        let dir = std::env::temp_dir().join(format!("kua-boot-{}", std::process::id()));
+        fs::create_dir_all(dir.join("grub")).unwrap();
+        fs::write(dir.join("vmlinuz-1.0"), [0; 10]).unwrap();
+
+        let files = boot_files(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        // Directories are skipped.
+        assert_eq!(
+            files,
+            [BootFile {
+                name: "vmlinuz-1.0".to_string(),
+                size: 10
+            }]
+        );
+        assert!(boot_files(&dir).is_empty());
     }
 
     #[test]
