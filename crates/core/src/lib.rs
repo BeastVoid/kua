@@ -3,9 +3,14 @@
 mod backend;
 mod detect;
 mod os_release;
+mod safety;
 mod version;
 
 pub use backend::{Backend, BackendError, Kernel};
 pub use detect::{detect, Family, System, Unsupported};
 pub use os_release::OsRelease;
+pub use safety::{
+    boot_estimate, check, BootFile, DiskSpace, Facts, Mount, Operation, Problem, Report,
+    BOOT_SPACE, MIN_BOOT_SPACE, ROOT_SPACE,
+};
 pub use version::{KernelVersion, Stage};
