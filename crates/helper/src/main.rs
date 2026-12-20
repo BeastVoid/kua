@@ -82,7 +82,8 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
     };
 
     let backend: AptBackend = AptBackend::default();
-    let facts = || gather_facts(&backend, &SystemRunner, Path::new("/boot"), &system.kernel);
+    let runner = SystemRunner::default();
+    let facts = || gather_facts(&backend, &runner, Path::new("/boot"), &system.kernel);
     let services = Services {
         backend: &backend,
         executor: &NotImplemented,
