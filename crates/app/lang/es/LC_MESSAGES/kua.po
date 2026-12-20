@@ -1,0 +1,84 @@
+# Spanish translation of KUA.
+msgid ""
+msgstr ""
+"Project-Id-Version: kua\n"
+"Language: es\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "KUA - Kernel Upgrade App"
+msgstr "KUA"
+
+msgid "Kernel Upgrade App {}"
+msgstr "KUA {}"
+
+msgid "Unsupported system"
+msgstr "Sistema no compatible"
+
+msgid "KUA will not change anything: {}."
+msgstr "KUA no modificará nada: {}."
+
+msgid "WSL uses a kernel managed by Windows"
+msgstr "WSL usa un kernel gestionado por Windows"
+
+msgid "containers use the kernel of the host"
+msgstr "los contenedores usan el kernel del anfitrión"
+
+msgid "immutable distros are not supported"
+msgstr "las distribuciones inmutables no son compatibles"
+
+msgid "only x86 and x86_64 are supported"
+msgstr "solo se admiten x86 y x86_64"
+
+msgid "only apt, dnf and pacman distros are supported"
+msgstr "solo se admiten distribuciones con apt, dnf o pacman"
+
+msgid "Distro"
+msgstr "Distribución"
+
+msgid "Running kernel"
+msgstr "Kernel en uso"
+
+msgid "Architecture"
+msgstr "Arquitectura"
+
+msgid "Package manager"
+msgstr "Gestor de paquetes"
+
+msgid "Unknown"
+msgstr "Desconocido"
+
+msgid "Not supported"
+msgstr "No compatible"
+
+msgid "Loading kernels..."
+msgstr "Cargando kernels..."
+
+msgid "Listing kernels with {} is not available yet."
+msgstr "Todavía no se pueden listar kernels con {}."
+
+msgid "Could not list the kernels. {}"
+msgstr "No se pudieron listar los kernels. {}"
+
+msgid "Installed"
+msgstr "Instalados"
+
+msgid "Available"
+msgstr "Disponibles"
+
+msgid "Show all flavours"
+msgstr "Mostrar todas las variantes"
+
+msgid "No new kernels are available."
+msgstr "No hay kernels nuevos disponibles."
+
+msgid "RC"
+msgstr "RC"
+
+msgid "Running"
+msgstr "En uso"
+
+msgid "Older"
+msgstr "Anterior"

@@ -8,6 +8,10 @@ export struct KernelRow {
     release-candidate: bool,
 }
 
+export enum UnsupportedReason { none, wsl, container, immutable, architecture, distro }
+
+export enum ListState { ready, loading, unavailable, failed }
+
 component InfoRow inherits HorizontalLayout {
     in property <string> label;
     in property <string> value;
@@ -16,7 +20,7 @@ component InfoRow inherits HorizontalLayout {
 
     Text {
         text: root.label;
-        width: 130px;
+        width: 150px;
         opacity: 70%;
     }
 
@@ -77,13 +81,13 @@ component KernelList inherits ListView {
                 spacing: 6px;
 
                 if row.release-candidate: Badge {
-                    text: "RC";
+                    text: @tr("RC");
                 }
                 if row.running: Badge {
-                    text: "Running";
+                    text: @tr("Running");
                 }
                 if row.older: Badge {
-                    text: "Older";
+                    text: @tr("Older");
                 }
             }
         }
@@ -163,7 +167,7 @@ component TabBar inherits HorizontalLayout {
     accessible-role: tab-list;
 
     installed := TabHeader {
-        text: "Installed";
+        text: @tr("Installed");
         selected: root.current == 0;
         activated => {
             root.current = 0;
@@ -175,7 +179,7 @@ component TabBar inherits HorizontalLayout {
     }
 
     available := TabHeader {
-        text: "Available";
+        text: @tr("Available");
         selected: root.current == 1;
         activated => {
             root.current = 1;
@@ -193,18 +197,29 @@ export component MainWindow inherits Window {
     in property <string> kernel;
     in property <string> architecture;
     in property <string> package-manager;
-    // Empty when the system is supported.
-    in property <string> unsupported-reason;
-    // Shown instead of the lists while loading, or when they cannot be shown.
-    in property <string> list-message;
+    in property <UnsupportedReason> unsupported-reason;
+    // The lists are only shown when ready.
+    in property <ListState> list-state;
+    in property <string> list-error;
     in property <[KernelRow]> installed;
     in property <[KernelRow]> available;
     in property <[KernelRow]> all-available;
     // Kept here, so that switching tabs does not reset them.
     private property <int> current-tab;
     private property <bool> show-all;
+    private property <string> reason:
+        root.unsupported-reason == UnsupportedReason.wsl ? @tr("WSL uses a kernel managed by Windows")
+        : root.unsupported-reason == UnsupportedReason.container ? @tr("containers use the kernel of the host")
+        : root.unsupported-reason == UnsupportedReason.immutable ? @tr("immutable distros are not supported")
+        : root.unsupported-reason == UnsupportedReason.architecture ? @tr("only x86 and x86_64 are supported")
+        : @tr("only apt, dnf and pacman distros are supported");
+    private property <string> list-message:
+        root.list-state == ListState.loading ? @tr("Loading kernels...")
+        : root.list-state == ListState.unavailable ? @tr("Listing kernels with {} is not available yet.", root.package-manager)
+        : root.list-state == ListState.failed ? @tr("Could not list the kernels. {}", root.list-error)
+        : "";
 
-    title: "KUA - Kernel Upgrade App";
+    title: @tr("KUA - Kernel Upgrade App");
     icon: @image-url("../../../assets/kua.svg");
     preferred-width: 640px;
     preferred-height: 560px;
@@ -215,12 +230,12 @@ export component MainWindow inherits Window {
         spacing: 12px;
 
         Text {
-            text: "Kernel Upgrade App " + root.app-version;
+            text: @tr("Kernel Upgrade App {}", root.app-version);
             font-size: 20px;
             font-weight: 700;
         }
 
-        if root.unsupported-reason != "": Rectangle {
+        if root.unsupported-reason != UnsupportedReason.none: Rectangle {
             border-width: 2px;
             border-color: #d9534f;
             border-radius: 6px;
@@ -230,13 +245,13 @@ export component MainWindow inherits Window {
                 spacing: 4px;
 
                 Text {
-                    text: "Unsupported system";
+                    text: @tr("Unsupported system");
                     font-weight: 700;
                     color: Palette.foreground;
                 }
 
                 Text {
-                    text: "KUA will not change anything: " + root.unsupported-reason + ".";
+                    text: @tr("KUA will not change anything: {}.", root.reason);
                     wrap: word-wrap;
                     color: Palette.foreground;
                 }
@@ -247,23 +262,23 @@ export component MainWindow inherits Window {
             spacing: 6px;
 
             InfoRow {
-                label: "Distro";
-                value: root.distro;
+                label: @tr("Distro");
+                value: root.distro != "" ? root.distro : @tr("Unknown");
             }
 
             InfoRow {
-                label: "Running kernel";
-                value: root.kernel;
+                label: @tr("Running kernel");
+                value: root.kernel != "" ? root.kernel : @tr("Unknown");
             }
 
             InfoRow {
-                label: "Architecture";
-                value: root.architecture;
+                label: @tr("Architecture");
+                value: root.architecture != "" ? root.architecture : @tr("Unknown");
             }
 
             InfoRow {
-                label: "Package manager";
-                value: root.package-manager;
+                label: @tr("Package manager");
+                value: root.package-manager != "" ? root.package-manager : @tr("Not supported");
             }
         }
 
@@ -273,7 +288,7 @@ export component MainWindow inherits Window {
             vertical-stretch: 1;
         }
 
-        if root.list-message == "" && root.unsupported-reason == "": VerticalLayout {
+        if root.list-state == ListState.ready && root.unsupported-reason == UnsupportedReason.none: VerticalLayout {
             vertical-stretch: 1;
             spacing: 6px;
 
@@ -289,14 +304,14 @@ export component MainWindow inherits Window {
                 spacing: 6px;
 
                 CheckBox {
-                    text: "Show all flavours";
+                    text: @tr("Show all flavours");
                     checked <=> root.show-all;
                 }
 
                 property <[KernelRow]> rows: root.show-all ? root.all-available : root.available;
 
                 if self.rows.length == 0: Text {
-                    text: "No new kernels are available.";
+                    text: @tr("No new kernels are available.");
                     vertical-stretch: 1;
                 }
 

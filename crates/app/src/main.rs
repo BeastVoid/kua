@@ -1,9 +1,10 @@
 mod catalog;
+mod language;
 
 use std::path::Path;
 
 use kua_backends::AptBackend;
-use kua_core::{Family, System};
+use kua_core::{Family, System, Unsupported};
 use slint::{ModelRc, VecModel};
 
 use crate::catalog::{Catalog, Row};
@@ -12,19 +13,30 @@ slint::include_modules!();
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The system information as shown to the user.
+/// The system information to show. Unknown values are empty.
 #[derive(Debug, PartialEq, Eq)]
 struct Summary {
     distro: String,
     kernel: String,
     architecture: String,
+    /// Empty when the system is not supported.
     package_manager: String,
-    /// Empty when the system is supported.
-    unsupported_reason: String,
+    unsupported: Option<Unsupported>,
 }
 
 impl Summary {
     fn new(system: &System) -> Self {
+        Self {
+            distro: system.os.pretty_name.clone(),
+            kernel: system.kernel.clone(),
+            architecture: system.arch.clone(),
+            package_manager: system.support.map(|f| f.to_string()).unwrap_or_default(),
+            unsupported: system.support.err(),
+        }
+    }
+
+    /// Diagnostic output, which is not translated.
+    fn print(&self) {
         let or_unknown = |value: &str| {
             if value.is_empty() {
                 "Unknown".to_string()
@@ -32,29 +44,25 @@ impl Summary {
                 value.to_string()
             }
         };
-        let (package_manager, unsupported_reason) = match system.support {
-            Ok(family) => (family.to_string(), String::new()),
-            Err(reason) => ("Not supported".to_string(), reason.to_string()),
-        };
-
-        Self {
-            distro: or_unknown(&system.os.pretty_name),
-            kernel: or_unknown(&system.kernel),
-            architecture: or_unknown(&system.arch),
-            package_manager,
-            unsupported_reason,
+        println!("KUA {VERSION}");
+        println!("Distro:          {}", or_unknown(&self.distro));
+        println!("Kernel:          {}", or_unknown(&self.kernel));
+        println!("Architecture:    {}", or_unknown(&self.architecture));
+        match self.unsupported {
+            Some(reason) => println!("Unsupported:     {reason}"),
+            None => println!("Package manager: {}", self.package_manager),
         }
     }
+}
 
-    fn print(&self) {
-        println!("KUA {VERSION}");
-        println!("Distro:          {}", self.distro);
-        println!("Kernel:          {}", self.kernel);
-        println!("Architecture:    {}", self.architecture);
-        println!("Package manager: {}", self.package_manager);
-        if !self.unsupported_reason.is_empty() {
-            println!("Unsupported:     {}", self.unsupported_reason);
-        }
+fn reason(unsupported: Option<Unsupported>) -> UnsupportedReason {
+    match unsupported {
+        None => UnsupportedReason::None,
+        Some(Unsupported::Wsl) => UnsupportedReason::Wsl,
+        Some(Unsupported::Container) => UnsupportedReason::Container,
+        Some(Unsupported::Immutable) => UnsupportedReason::Immutable,
+        Some(Unsupported::Architecture) => UnsupportedReason::Architecture,
+        Some(Unsupported::Distro) => UnsupportedReason::Distro,
     }
 }
 
@@ -76,14 +84,13 @@ fn model(rows: Vec<Row>) -> ModelRc<KernelRow> {
 fn load_kernels(window: &MainWindow, system: &System) {
     match system.support {
         Ok(Family::Apt) => {}
-        Ok(family) => {
-            let message = format!("Listing kernels with {family} is not available yet.");
-            window.set_list_message(message.into());
+        Ok(_) => {
+            window.set_list_state(ListState::Unavailable);
             return;
         }
         Err(_) => return,
     }
-    window.set_list_message("Loading kernels...".into());
+    window.set_list_state(ListState::Loading);
 
     let window = window.as_weak();
     let release = system.kernel.clone();
@@ -96,11 +103,11 @@ fn load_kernels(window: &MainWindow, system: &System) {
                 window.set_installed(model(catalog.installed));
                 window.set_available(model(catalog.available));
                 window.set_all_available(model(catalog.all_available));
-                window.set_list_message("".into());
+                window.set_list_state(ListState::Ready);
             }
             Err(error) => {
-                let message = format!("Could not list the kernels. {error}");
-                window.set_list_message(message.into());
+                window.set_list_error(error.to_string().into());
+                window.set_list_state(ListState::Failed);
             }
         });
     });
@@ -117,19 +124,24 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let window = MainWindow::new()?;
+    // Only possible once a window exists. English needs no translation.
+    let language = language::select(|name| std::env::var(name).ok());
+    if let Err(error) = slint::select_bundled_translation(language) {
+        eprintln!("Could not select the translation: {error}");
+    }
     window.set_app_version(VERSION.into());
     window.set_distro(summary.distro.into());
     window.set_kernel(summary.kernel.into());
     window.set_architecture(summary.architecture.into());
     window.set_package_manager(summary.package_manager.into());
-    window.set_unsupported_reason(summary.unsupported_reason.into());
+    window.set_unsupported_reason(reason(summary.unsupported));
     load_kernels(&window, &system);
     window.run()
 }
 
 #[cfg(test)]
 mod tests {
-    use kua_core::{Family, OsRelease, Unsupported};
+    use kua_core::OsRelease;
 
     use super::*;
 
@@ -146,14 +158,14 @@ mod tests {
     fn summarizes_supported_system() {
         let summary = Summary::new(&system(Ok(Family::Apt)));
         assert_eq!(summary.package_manager, "apt");
-        assert_eq!(summary.distro, "Unknown");
-        assert!(summary.unsupported_reason.is_empty());
+        assert_eq!(summary.distro, "");
+        assert_eq!(summary.unsupported, None);
     }
 
     #[test]
     fn summarizes_unsupported_system() {
         let summary = Summary::new(&system(Err(Unsupported::Container)));
-        assert_eq!(summary.package_manager, "Not supported");
-        assert!(!summary.unsupported_reason.is_empty());
+        assert_eq!(summary.package_manager, "");
+        assert_eq!(summary.unsupported, Some(Unsupported::Container));
     }
 }
