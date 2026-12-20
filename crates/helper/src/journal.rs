@@ -2,7 +2,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// `1970-01-01T00:00:00Z` style time, from the seconds since the epoch.
 pub fn timestamp(seconds: u64) -> String {
@@ -43,15 +43,77 @@ pub fn line(seconds: u64, user: Option<u32>, text: &str) -> String {
     format!("{} uid={user} {text}\n", timestamp(seconds))
 }
 
-pub fn append(path: &Path, line: &str) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+/// The log is replaced by a new one when it reaches this size.
+pub const MAX_SIZE: u64 = 1024 * 1024;
+
+/// Only root reads the log: it holds user ids and what they changed.
+#[cfg(unix)]
+const FILE_MODE: u32 = 0o640;
+#[cfg(unix)]
+const DIR_MODE: u32 = 0o750;
+
+/// The log file. When it is full, it becomes `<name>.1` and a new one starts, so it
+/// never takes more than twice [`MAX_SIZE`] and needs no `logrotate`.
+pub struct Journal {
+    path: PathBuf,
+    user: Option<u32>,
+    max_size: u64,
+}
+
+impl Journal {
+    /// `user` is who asked for the changes.
+    pub fn new(path: &Path, user: Option<u32>) -> Self {
+        Self::with_max_size(path, user, MAX_SIZE)
     }
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?
-        .write_all(line.as_bytes())
+
+    pub fn with_max_size(path: &Path, user: Option<u32>, max_size: u64) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            user,
+            max_size,
+        }
+    }
+
+    /// Adds a line. Fails if it could not be written, and the caller decides what
+    /// that means.
+    pub fn record(&self, seconds: u64, text: &str) -> io::Result<()> {
+        self.create_folder()?;
+        self.rotate_if_full();
+        let line = line(seconds, self.user, text);
+
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, FILE_MODE);
+        let mut file = options.open(&self.path)?;
+        // A file made by an older version or by hand keeps its mode otherwise.
+        #[cfg(unix)]
+        file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(FILE_MODE))?;
+        file.write_all(line.as_bytes())
+    }
+
+    fn create_folder(&self) -> io::Result<()> {
+        let Some(dir) = self.path.parent() else {
+            return Ok(());
+        };
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, DIR_MODE);
+        builder.create(dir)
+    }
+
+    /// A failure to rotate is not worth losing the line for: the log just grows.
+    fn rotate_if_full(&self) {
+        let full = fs::metadata(&self.path).is_ok_and(|m| m.len() >= self.max_size);
+        if full {
+            let mut old = self.path.clone().into_os_string();
+            old.push(".1");
+            // Renaming over a file fails on some systems.
+            let _ = fs::remove_file(&old);
+            let _ = fs::rename(&self.path, &old);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -76,14 +138,80 @@ mod tests {
         assert_eq!(line.matches('\n').count(), 1);
     }
 
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("kua-journal-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
     #[test]
     fn appends_lines_and_creates_the_folder() {
-        let dir = std::env::temp_dir().join(format!("kua-journal-{}", std::process::id()));
+        let dir = temp_dir("append");
         let path = dir.join("nested").join("helper.log");
-        append(&path, "one\n").unwrap();
-        append(&path, "two\n").unwrap();
+        let journal = Journal::new(&path, Some(1000));
+        journal.record(0, "one").unwrap();
+        journal.record(1, "two").unwrap();
         let content = fs::read_to_string(&path).unwrap();
         let _ = fs::remove_dir_all(&dir);
-        assert_eq!(content, "one\ntwo\n");
+        assert_eq!(
+            content,
+            "1970-01-01T00:00:00Z uid=1000 one\n1970-01-01T00:00:01Z uid=1000 two\n"
+        );
+    }
+
+    #[test]
+    fn starts_a_new_log_when_it_is_full() {
+        let dir = temp_dir("rotate");
+        let path = dir.join("helper.log");
+        let old = dir.join("helper.log.1");
+        // Every line is longer than 30 bytes, so each one fills the log.
+        let journal = Journal::with_max_size(&path, None, 30);
+
+        journal.record(0, "first").unwrap();
+        assert!(!old.exists());
+        journal.record(0, "second").unwrap();
+        journal.record(0, "third").unwrap();
+
+        // Only one old log is kept: the newest line is in the log, the one before it in `.1`.
+        let current = fs::read_to_string(&path).unwrap();
+        let previous = fs::read_to_string(&old).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(current.contains("third"), "{current}");
+        assert!(previous.contains("second"), "{previous}");
+        assert!(!previous.contains("first"));
+    }
+
+    #[test]
+    fn fails_when_the_log_cannot_be_written() {
+        let dir = temp_dir("fails");
+        fs::create_dir_all(&dir).unwrap();
+        // A folder where the file should be.
+        let path = dir.join("helper.log");
+        fs::create_dir(&path).unwrap();
+        let result = Journal::new(&path, None).record(0, "text");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(result.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_root_can_read_the_log() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("mode");
+        let path = dir.join("kua").join("helper.log");
+        let journal = Journal::new(&path, None);
+        journal.record(0, "one").unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        // The folder is limited by the umask, which never adds permissions.
+        assert_eq!(mode(&path) & !FILE_MODE, 0);
+        assert_eq!(mode(path.parent().unwrap()) & !DIR_MODE, 0);
+
+        // A log left open by an older version is closed.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+        journal.record(0, "two").unwrap();
+        let tightened = mode(&path);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(tightened, FILE_MODE);
     }
 }

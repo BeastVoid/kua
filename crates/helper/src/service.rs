@@ -1,9 +1,9 @@
 //! Handling of a request: look up the kernel, run the safety checks, make the change.
 
-use std::io::Write;
+use std::io::{self, Write};
 
 use kua_core::protocol::{exit, Action, Message};
-use kua_core::{check, Backend, BackendError, Facts, Kernel, Operation};
+use kua_core::{check, Backend, BackendError, Facts, Kernel, Operation, Report};
 
 use crate::request::{Mode, Request};
 
@@ -33,15 +33,26 @@ fn say(out: &mut dyn Write, message: &Message) {
     let _ = writeln!(out, "{message}");
 }
 
-/// Handles a request and returns the exit code, see [`exit`].
-pub fn handle(request: &Request, services: &Services, out: &mut dyn Write) -> i32 {
-    let facts = match (services.facts)() {
-        Ok(facts) => facts,
-        Err(error) => {
-            say(out, &Message::Failed(error.to_string()));
-            return exit::FAILED;
-        }
-    };
+/// Writes a line to the log before a change. Without it, the change does not happen:
+/// a change nobody can trace is worse than one that was refused.
+pub struct Logged<'a> {
+    pub inner: &'a dyn Executor,
+    pub record: &'a dyn Fn(&str) -> io::Result<()>,
+}
+
+impl Executor for Logged<'_> {
+    fn run(&self, action: Action, kernel: &Kernel) -> Result<(), String> {
+        (self.record)(&format!("start {action} {}", kernel.package))
+            .map_err(|error| format!("could not write the log: {error}"))?;
+        self.inner.run(action, kernel)
+    }
+}
+
+/// Reads the system and checks the request against it. On failure, the message and the
+/// exit code to give.
+fn evaluate(request: &Request, services: &Services) -> Result<(Kernel, Report), (Message, i32)> {
+    let facts =
+        (services.facts)().map_err(|error| (Message::Failed(error.to_string()), exit::FAILED))?;
     let found = match find_kernel(request, services.backend, &facts) {
         Ok(Some(kernel)) => kernel,
         Ok(None) => {
@@ -49,13 +60,9 @@ pub fn handle(request: &Request, services: &Services, out: &mut dyn Write) -> i3
                 Action::Install => "that kernel is not offered by the repositories",
                 Action::Remove => "that kernel is not installed",
             };
-            say(out, &Message::Failed(reason.to_string()));
-            return exit::BAD_REQUEST;
+            return Err((Message::Failed(reason.to_string()), exit::BAD_REQUEST));
         }
-        Err(error) => {
-            say(out, &Message::Failed(error.to_string()));
-            return exit::FAILED;
-        }
+        Err(error) => return Err((Message::Failed(error.to_string()), exit::FAILED)),
     };
 
     let operation = match request.action {
@@ -63,6 +70,18 @@ pub fn handle(request: &Request, services: &Services, out: &mut dyn Write) -> i3
         Action::Remove => Operation::Remove(&found),
     };
     let report = check(services.backend, &facts, operation);
+    Ok((found, report))
+}
+
+/// Handles a request and returns the exit code, see [`exit`].
+pub fn handle(request: &Request, services: &Services, out: &mut dyn Write) -> i32 {
+    let (_, report) = match evaluate(request, services) {
+        Ok(result) => result,
+        Err((message, code)) => {
+            say(out, &message);
+            return code;
+        }
+    };
     for problem in &report.blocks {
         say(out, &Message::Block(problem.clone()));
     }
@@ -76,6 +95,24 @@ pub fn handle(request: &Request, services: &Services, out: &mut dyn Write) -> i3
     if request.mode == Mode::Check {
         say(out, &Message::Done);
         return exit::OK;
+    }
+
+    // The system can change between the first check and now, for example if another
+    // program installs a kernel or fills the disk. It is read again right before the
+    // change, and only a change that is still allowed goes on.
+    let (found, report) = match evaluate(request, services) {
+        Ok(result) => result,
+        Err((message, code)) => {
+            say(out, &message);
+            return code;
+        }
+    };
+    if !report.is_allowed() {
+        for problem in &report.blocks {
+            say(out, &Message::Block(problem.clone()));
+        }
+        say(out, &Message::Refused);
+        return exit::REFUSED;
     }
 
     match services.executor.run(request.action, &found) {
@@ -268,6 +305,108 @@ mod tests {
         let (code, lines) = run(&request, &recorder, facts(&[RUNNING]));
         assert_eq!(code, exit::FAILED);
         assert_eq!(lines, ["result failed apt-get failed"]);
+    }
+
+    /// Answers each reading of the system with the next of `readings`.
+    fn run_with_changing_system(
+        request: &Request,
+        executor: &dyn Executor,
+        readings: Vec<Result<Facts, BackendError>>,
+    ) -> (i32, Vec<String>) {
+        let next = std::cell::Cell::new(0);
+        let facts = || {
+            let index = next.get().min(readings.len() - 1);
+            next.set(next.get() + 1);
+            readings[index].clone()
+        };
+        let services = Services {
+            backend: &FakeBackend,
+            executor,
+            facts: &facts,
+        };
+        let mut out = Vec::new();
+        let code = handle(request, &services, &mut out);
+        let text = String::from_utf8(out).unwrap();
+        (code, text.lines().map(String::from).collect())
+    }
+
+    #[test]
+    fn reads_the_system_again_before_the_change() {
+        let recorder = Recorder::default();
+        let request = request(Mode::Execute, Action::Install, "7.3.0-16-generic");
+        // Another program installed this kernel after the first reading.
+        let (code, lines) = run_with_changing_system(
+            &request,
+            &recorder,
+            vec![facts(&[RUNNING]), facts(&[RUNNING, "7.3.0-16-generic"])],
+        );
+        assert_eq!(code, exit::REFUSED);
+        assert_eq!(lines, ["block already-installed", "result refused"]);
+        assert!(recorder.done.borrow().is_empty());
+    }
+
+    #[test]
+    fn stops_if_the_system_cannot_be_read_the_second_time() {
+        let recorder = Recorder::default();
+        let request = request(Mode::Execute, Action::Install, "7.3.0-16-generic");
+        let error = BackendError::Parse("odd".to_string());
+        let (code, lines) =
+            run_with_changing_system(&request, &recorder, vec![facts(&[RUNNING]), Err(error)]);
+        assert_eq!(code, exit::FAILED);
+        assert_eq!(lines, ["result failed unexpected output: odd"]);
+        assert!(recorder.done.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_check_reads_the_system_once() {
+        let recorder = Recorder::default();
+        let request = request(Mode::Check, Action::Install, "7.3.0-16-generic");
+        // A second reading would see the kernel installed, and block.
+        let (code, _) = run_with_changing_system(
+            &request,
+            &recorder,
+            vec![facts(&[RUNNING]), facts(&[RUNNING, "7.3.0-16-generic"])],
+        );
+        assert_eq!(code, exit::OK);
+    }
+
+    #[test]
+    fn writes_the_log_before_the_change() {
+        let recorder = Recorder::default();
+        let lines = RefCell::new(Vec::new());
+        let record = |text: &str| -> io::Result<()> {
+            // The change has not happened when the line is written.
+            assert!(recorder.done.borrow().is_empty());
+            lines.borrow_mut().push(text.to_string());
+            Ok(())
+        };
+        let logged = Logged {
+            inner: &recorder,
+            record: &record,
+        };
+        let request = request(Mode::Execute, Action::Install, "7.3.0-16-generic");
+        let (code, _) = run_with_changing_system(&request, &logged, vec![facts(&[RUNNING])]);
+        assert_eq!(code, exit::OK);
+        assert_eq!(
+            *lines.borrow(),
+            ["start install linux-image-7.3.0-16-generic"]
+        );
+        assert_eq!(recorder.done.borrow().len(), 1);
+    }
+
+    #[test]
+    fn does_not_change_anything_if_the_log_cannot_be_written() {
+        let recorder = Recorder::default();
+        let record = |_: &str| -> io::Result<()> { Err(io::Error::other("disk full")) };
+        let logged = Logged {
+            inner: &recorder,
+            record: &record,
+        };
+        let request = request(Mode::Execute, Action::Install, "7.3.0-16-generic");
+        let (code, lines) = run_with_changing_system(&request, &logged, vec![facts(&[RUNNING])]);
+        assert_eq!(code, exit::FAILED);
+        assert_eq!(lines, ["result failed could not write the log: disk full"]);
+        assert!(recorder.done.borrow().is_empty());
     }
 
     #[test]
