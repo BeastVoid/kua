@@ -1,5 +1,6 @@
 //! What the helper accepts. Everything else is refused.
 
+use std::ffi::OsString;
 use std::fmt;
 
 use kua_core::protocol::Action;
@@ -28,6 +29,16 @@ impl fmt::Display for InvalidRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+/// The arguments as text. An argument that is not valid UTF-8 cannot name a kernel
+/// package, and is a bad request, not a crash.
+pub fn arguments(args: impl Iterator<Item = OsString>) -> Result<Vec<String>, InvalidRequest> {
+    args.map(|arg| {
+        arg.into_string()
+            .map_err(|_| InvalidRequest("arguments must be valid text".to_string()))
+    })
+    .collect()
 }
 
 impl Request {
@@ -107,6 +118,27 @@ mod tests {
         for action in ["purge", "upgrade", "Install", "", "--help", "check"] {
             assert!(parse(&[action, "linux-image-7.3.0-9-generic"]).is_err());
         }
+    }
+
+    #[test]
+    fn reads_arguments_as_text() {
+        let args = ["install", "linux-image-7.3.0-9-generic"].map(OsString::from);
+        assert_eq!(
+            arguments(args.into_iter()).unwrap(),
+            ["install", "linux-image-7.3.0-9-generic"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_arguments_that_are_not_text() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let args = [
+            OsString::from("install"),
+            OsString::from_vec(b"linux-image-\xff\xfe".to_vec()),
+        ];
+        assert!(arguments(args.into_iter()).is_err());
     }
 
     #[test]

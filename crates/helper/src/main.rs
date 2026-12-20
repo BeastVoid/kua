@@ -20,9 +20,10 @@ use kua_backends::{gather_facts, AptBackend, SystemRunner};
 use kua_core::protocol::{exit, Message};
 use kua_core::{Family, Unsupported};
 
+use crate::journal::Journal;
 use crate::lock::{Lock, LockError};
-use crate::request::{Mode, Request, USAGE};
-use crate::service::{handle, NotImplemented, Services};
+use crate::request::{arguments, Mode, Request, USAGE};
+use crate::service::{handle, Logged, NotImplemented, Services};
 
 const LOG_FILE: &str = "/var/log/kua/helper.log";
 const LOCK_FILE: &str = "/run/kua-helper.lock";
@@ -70,7 +71,7 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
 
     // Only one change at a time, whoever asks.
     let _lock = if request.mode == Mode::Execute {
-        match Lock::acquire(Path::new(LOCK_FILE), &lock::process_exists) {
+        match Lock::acquire(Path::new(LOCK_FILE), &lock::is_helper) {
             Ok(lock) => Some(lock),
             Err(LockError::Busy(_)) => {
                 return fail(exit::BUSY, "another change is running");
@@ -84,17 +85,24 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
     let backend: AptBackend = AptBackend::default();
     let runner = SystemRunner::default();
     let facts = || gather_facts(&backend, &runner, Path::new("/boot"), &system.kernel);
+    let journal = Journal::new(Path::new(LOG_FILE), invoker);
+    let record = |text: &str| journal.record(now(), text);
+    // A change is only made after its first log line is written.
+    let executor = Logged {
+        inner: &NotImplemented,
+        record: &record,
+    };
     let services = Services {
         backend: &backend,
-        executor: &NotImplemented,
+        executor: &executor,
         facts: &facts,
     };
     let code = handle(request, &services, &mut std::io::stdout());
 
     if request.mode == Mode::Execute {
-        let outcome = format!("{} {} exit={code}", request.action, request.package);
-        let line = journal::line(now(), invoker, &outcome);
-        if let Err(error) = journal::append(Path::new(LOG_FILE), &line) {
+        // The change is done or refused by now, so a failure here can only be reported.
+        let outcome = format!("end {} {} exit={code}", request.action, request.package);
+        if let Err(error) = record(&outcome) {
             eprintln!("kua-helper: could not write the log: {error}");
         }
     }
@@ -109,15 +117,16 @@ fn main() {
         .and_then(|uid| uid.parse().ok());
     clean_environment();
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let request = match Request::parse(&args) {
-        Ok(request) => request,
-        Err(error) => {
-            eprintln!("kua-helper: {error}\n{USAGE}");
-            println!("{}", Message::Failed(error.to_string()));
-            std::process::exit(exit::BAD_REQUEST);
-        }
-    };
+    // `args_os`, as `args` stops the program if an argument is not valid text.
+    let request =
+        match arguments(std::env::args_os().skip(1)).and_then(|args| Request::parse(&args)) {
+            Ok(request) => request,
+            Err(error) => {
+                eprintln!("kua-helper: {error}\n{USAGE}");
+                println!("{}", Message::Failed(error.to_string()));
+                std::process::exit(exit::BAD_REQUEST);
+            }
+        };
 
     let is_root = std::fs::read_to_string("/proc/self/status")
         .ok()

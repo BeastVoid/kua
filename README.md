@@ -68,6 +68,12 @@ sudo contrib/install-helper.sh
 Checking a change does not need root: `kua-helper check remove <package>`.
 To remove it again: `sudo contrib/install-helper.sh --uninstall`.
 
+The log can only be read by root. Each change writes a `start` line before it is made, and an
+`end` line with the result after it. If the `start` line cannot be written, the change does not
+happen. When the log reaches 1 MiB it becomes `helper.log.1` and a new one starts, so it never
+takes more than 2 MiB. Right before a change the helper reads the system again, and refuses the
+change if it is no longer allowed.
+
 ## Testing
 
 KUA is tested on three virtual machines, one for each supported package manager:
