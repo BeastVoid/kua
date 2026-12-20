@@ -1,0 +1,2 @@
+# Scripts run on Linux, so they need LF line endings.
+*.sh text eol=lf

@@ -2347,6 +2347,14 @@ name = "kua-core"
 version = "0.2.0"
 
 [[package]]
+name = "kua-helper"
+version = "0.2.0"
+dependencies = [
+ "kua-backends",
+ "kua-core",
+]
+
+[[package]]
 name = "kurbo"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

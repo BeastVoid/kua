@@ -3,6 +3,7 @@
 mod backend;
 mod detect;
 mod os_release;
+pub mod protocol;
 mod safety;
 mod version;
 
