@@ -26,7 +26,7 @@ fn main() -> Result<(), BackendError> {
     let facts = Facts {
         running_release: kua_core::detect(Path::new("/")).kernel,
         installed: backend.installed()?,
-        disk: disk_space(&SystemRunner).ok(),
+        disk: disk_space(&SystemRunner::default()).ok(),
         boot_files: boot_files(Path::new("/boot")),
     };
     println!("Disk: {:?}", facts.disk);
