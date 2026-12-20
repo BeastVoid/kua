@@ -55,6 +55,19 @@ Use `./target/release/kua --info` to print the system information without openin
 
 Run the tests with `cargo test --workspace`.
 
+### The helper
+
+Changing kernels needs root. KUA does it through `kua-helper`, which asks for your password with
+`polkit`. It only accepts a fixed set of operations, checks them again with the safety rules and
+logs every change to `/var/log/kua/helper.log`. To install it from your build:
+
+```sh
+sudo contrib/install-helper.sh
+```
+
+Checking a change does not need root: `kua-helper check remove <package>`.
+To remove it again: `sudo contrib/install-helper.sh --uninstall`.
+
 ## Testing
 
 KUA is tested on three virtual machines, one for each supported package manager:

@@ -1,0 +1,144 @@
+//! `kua-helper`: the only part of KUA that runs as root.
+//!
+//! It is started through `polkit` (`pkexec`), takes a fixed set of operations, checks
+//! them again with the safety rules, and logs every change. It never trusts the app:
+//! the kernel list and the system state are read here, not passed in.
+//!
+//! Usage: `kua-helper [check] <install|remove> <package>`.
+//! `check` only reports what the safety checks say, and needs no root.
+
+mod journal;
+mod lock;
+mod request;
+mod service;
+
+use std::io::Write;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use kua_backends::{gather_facts, AptBackend, SystemRunner};
+use kua_core::protocol::{exit, Message};
+use kua_core::{Family, Unsupported};
+
+use crate::lock::{Lock, LockError};
+use crate::request::{Mode, Request, USAGE};
+use crate::service::{handle, NotImplemented, Services};
+
+const LOG_FILE: &str = "/var/log/kua/helper.log";
+const LOCK_FILE: &str = "/run/kua-helper.lock";
+
+/// The effective user id from the contents of `/proc/self/status`.
+fn effective_uid(status: &str) -> Option<u32> {
+    let line = status.lines().find_map(|line| line.strip_prefix("Uid:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Nothing from the environment of the caller is passed on.
+fn clean_environment() {
+    for (name, _) in std::env::vars_os() {
+        std::env::remove_var(name);
+    }
+    std::env::set_var("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+    std::env::set_var("LC_ALL", "C");
+    std::env::set_var("DEBIAN_FRONTEND", "noninteractive");
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs())
+}
+
+fn fail(code: i32, reason: &str) -> i32 {
+    println!("{}", Message::Failed(reason.to_string()));
+    code
+}
+
+fn run(request: &Request, invoker: Option<u32>) -> i32 {
+    let system = kua_core::detect(Path::new("/"));
+    match system.support {
+        Ok(Family::Apt) => {}
+        Ok(_) => return fail(exit::UNSUPPORTED, "only apt is supported by this version"),
+        Err(Unsupported::Container) | Err(Unsupported::Wsl) => {
+            return fail(
+                exit::UNSUPPORTED,
+                "the kernel of this system cannot be changed",
+            )
+        }
+        Err(reason) => return fail(exit::UNSUPPORTED, &reason.to_string()),
+    }
+
+    // Only one change at a time, whoever asks.
+    let _lock = if request.mode == Mode::Execute {
+        match Lock::acquire(Path::new(LOCK_FILE), &lock::process_exists) {
+            Ok(lock) => Some(lock),
+            Err(LockError::Busy(_)) => {
+                return fail(exit::BUSY, "another change is running");
+            }
+            Err(LockError::Io(error)) => return fail(exit::FAILED, &error),
+        }
+    } else {
+        None
+    };
+
+    let backend: AptBackend = AptBackend::default();
+    let facts = || gather_facts(&backend, &SystemRunner, Path::new("/boot"), &system.kernel);
+    let services = Services {
+        backend: &backend,
+        executor: &NotImplemented,
+        facts: &facts,
+    };
+    let code = handle(request, &services, &mut std::io::stdout());
+
+    if request.mode == Mode::Execute {
+        let outcome = format!("{} {} exit={code}", request.action, request.package);
+        let line = journal::line(now(), invoker, &outcome);
+        if let Err(error) = journal::append(Path::new(LOG_FILE), &line) {
+            eprintln!("kua-helper: could not write the log: {error}");
+        }
+    }
+    let _ = std::io::stdout().flush();
+    code
+}
+
+fn main() {
+    // `pkexec` tells who asked. It is only set when the helper runs as root.
+    let invoker = std::env::var("PKEXEC_UID")
+        .ok()
+        .and_then(|uid| uid.parse().ok());
+    clean_environment();
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let request = match Request::parse(&args) {
+        Ok(request) => request,
+        Err(error) => {
+            eprintln!("kua-helper: {error}\n{USAGE}");
+            println!("{}", Message::Failed(error.to_string()));
+            std::process::exit(exit::BAD_REQUEST);
+        }
+    };
+
+    let is_root = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| effective_uid(&status))
+        == Some(0);
+    if request.mode == Mode::Execute && !is_root {
+        std::process::exit(fail(exit::NOT_ROOT, "changes need root, use pkexec"));
+    }
+
+    std::process::exit(run(&request, invoker));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_effective_user() {
+        let status = "Name:\tkua-helper\nUid:\t1000\t0\t0\t0\nGid:\t1000\t1000\t1000\t1000\n";
+        assert_eq!(effective_uid(status), Some(0));
+        assert_eq!(effective_uid("Uid:\t1000\t1000\t1000\t1000"), Some(1000));
+        assert_eq!(effective_uid("Name:\tkua"), None);
+        assert_eq!(effective_uid("Uid:\tx"), None);
+    }
+}

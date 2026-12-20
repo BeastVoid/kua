@@ -1,0 +1,10 @@
+[package]
+name = "kua-helper"
+description = "The part of KUA that runs as root"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kua-backends = { path = "../backends" }
+kua-core = { path = "../core" }
