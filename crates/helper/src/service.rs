@@ -168,11 +168,7 @@ mod tests {
         Ok(Facts {
             running_release: RUNNING.to_string(),
             installed: installed.iter().map(|r| kernel(r)).collect(),
-            disk: Some(DiskSpace {
-                boot_free: 5 << 30,
-                boot_separate: true,
-                root_free: 50 << 30,
-            }),
+            disk: Some(DiskSpace::single(50 << 30)),
             boot_files: Vec::new(),
         })
     }

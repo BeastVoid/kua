@@ -105,6 +105,8 @@ impl FromStr for Message {
 fn mount_code(mount: Mount) -> &'static str {
     match mount {
         Mount::Boot => "boot",
+        Mount::Usr => "usr",
+        Mount::Var => "var",
         Mount::Root => "root",
         Mount::BootAndRoot => "boot-and-root",
     }
@@ -137,6 +139,8 @@ fn from_code(text: &str) -> Option<Problem> {
         "low-space" => {
             let mount = match words.next()? {
                 "boot" => Mount::Boot,
+                "usr" => Mount::Usr,
+                "var" => Mount::Var,
                 "root" => Mount::Root,
                 "boot-and-root" => Mount::BootAndRoot,
                 _ => return None,
@@ -177,6 +181,33 @@ mod tests {
         for message in messages {
             assert_eq!(message.to_string().parse(), Ok(message));
         }
+    }
+
+    #[test]
+    fn every_mount_survives_a_round_trip() {
+        for mount in [
+            Mount::Boot,
+            Mount::Usr,
+            Mount::Var,
+            Mount::Root,
+            Mount::BootAndRoot,
+        ] {
+            let message = Message::Block(Problem::LowSpace {
+                mount,
+                free: 1,
+                needed: 2,
+            });
+            assert_eq!(message.to_string().parse(), Ok(message));
+        }
+        assert_eq!(
+            Message::Block(Problem::LowSpace {
+                mount: Mount::Usr,
+                free: 5,
+                needed: 9
+            })
+            .to_string(),
+            "block low-space usr 5 9"
+        );
     }
 
     #[test]

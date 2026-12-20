@@ -4,7 +4,9 @@
 use std::path::Path;
 
 use kua_backends::{boot_files, disk_space, AptBackend, SystemRunner};
-use kua_core::{boot_estimate, check, Backend, BackendError, Facts, Operation, Report, ROOT_SPACE};
+use kua_core::{
+    boot_estimate, check, Backend, BackendError, Facts, Operation, Report, USR_SPACE, VAR_SPACE,
+};
 
 fn print(action: &str, name: &str, report: &Report) {
     let verdict = if report.is_allowed() {
@@ -29,12 +31,23 @@ fn main() -> Result<(), BackendError> {
         disk: disk_space(&SystemRunner::default()).ok(),
         boot_files: boot_files(Path::new("/boot")),
     };
-    println!("Disk: {:?}", facts.disk);
+    match &facts.disk {
+        Some(disk) => {
+            for space in &disk.areas {
+                println!(
+                    "{:?} is on {}: {} bytes free",
+                    space.area, space.mount_point, space.free
+                );
+            }
+        }
+        None => println!("Disk: unknown"),
+    }
     let needed = boot_estimate(&facts.boot_files, &facts.running_release);
     println!(
-        "/boot needed: {} MiB, / needed: {} MiB",
+        "Needed: /boot {} MiB, /usr {} MiB, /var {} MiB",
         needed >> 20,
-        ROOT_SPACE >> 20
+        USR_SPACE >> 20,
+        VAR_SPACE >> 20
     );
 
     for kernel in &facts.installed {
