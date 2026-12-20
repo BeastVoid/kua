@@ -92,8 +92,17 @@ fn leading_number(text: &str) -> Option<(u64, &str)> {
 }
 
 /// Finds an `rcN` marker and returns the text without it.
+///
+/// The marker must not be the end of a word, so `src2` or `arc1` do not count.
 fn split_stage(text: &str) -> (Stage, String) {
     for (start, _) in text.match_indices("rc") {
+        let after_letter = text[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphabetic());
+        if after_letter {
+            continue;
+        }
         if let Some((number, after)) = leading_number(&text[start + 2..]) {
             let remainder = format!("{}{after}", &text[..start]);
             return (Stage::Rc(number), remainder);
@@ -153,7 +162,29 @@ mod tests {
         assert_eq!(version("6.19rc5-1").stage(), Stage::Rc(5));
         assert_eq!(version("6.19.0-061900rc1-generic").stage(), Stage::Rc(1));
         assert_eq!(version("6.12.0-0.rc1.20.fc42").stage(), Stage::Rc(1));
+        assert_eq!(version("7.4.0-rc2").stage(), Stage::Rc(2));
+        assert_eq!(version("7.4.0-1_rc4").stage(), Stage::Rc(4));
         assert!(!version("6.12.1-arch1-1").is_release_candidate());
+    }
+
+    #[test]
+    fn does_not_mistake_words_for_release_candidates() {
+        for text in [
+            "7.3.0-1-src2",
+            "7.3.0-1-arc1",
+            "7.3.0-1-march3",
+            "7.3.0-1-source1",
+            "7.3.0-1-rc",
+            "7.3.0-1-rcx2",
+        ] {
+            assert!(!version(text).is_release_candidate(), "{text}");
+        }
+    }
+
+    #[test]
+    fn skips_a_false_marker_and_finds_the_real_one() {
+        let version = version("7.4.0-1-src2-rc3");
+        assert_eq!(version.stage(), Stage::Rc(3));
     }
 
     #[test]

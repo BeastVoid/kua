@@ -12,17 +12,57 @@ const MIB: u64 = 1024 * 1024;
 pub const BOOT_SPACE: u64 = 200 * MIB;
 /// The least free space needed in `/boot`, however small the running kernel is.
 pub const MIN_BOOT_SPACE: u64 = 100 * MIB;
-/// Free space needed for the packages of a kernel, with its headers, plus the
-/// temporary files of the initramfs and of the DKMS drivers.
-pub const ROOT_SPACE: u64 = 1536 * MIB;
+/// Free space needed in `/usr`: the modules and the headers of a kernel.
+pub const USR_SPACE: u64 = 768 * MIB;
+/// Free space needed in `/var`: the downloaded packages, and the temporary files of the
+/// initramfs and of the DKMS drivers.
+pub const VAR_SPACE: u64 = 768 * MIB;
+/// What `/usr` and `/var` need together, as when they are on the root filesystem.
+pub const ROOT_SPACE: u64 = USR_SPACE + VAR_SPACE;
+
+/// The places a kernel change writes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Area {
+    Boot,
+    Usr,
+    Var,
+    /// `/` itself, which holds the others when they have no filesystem of their own.
+    Root,
+}
+
+/// The free space of the filesystem that holds one of the areas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AreaSpace {
+    pub area: Area,
+    /// Where the filesystem is mounted. Areas with the same one share the space.
+    pub mount_point: String,
+    pub free: u64,
+}
 
 /// Free space of the filesystems used by kernel packages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// An area that does not exist, such as `/boot` on a system that boots without it,
+/// is left out, and is not checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskSpace {
-    pub boot_free: u64,
-    /// `false` when `/boot` is part of the root filesystem.
-    pub boot_separate: bool,
-    pub root_free: u64,
+    pub areas: Vec<AreaSpace>,
+}
+
+impl DiskSpace {
+    /// Everything on the root filesystem, with `free` bytes left.
+    pub fn single(free: u64) -> Self {
+        let areas = [Area::Boot, Area::Usr, Area::Var, Area::Root];
+        Self {
+            areas: areas
+                .into_iter()
+                .map(|area| AreaSpace {
+                    area,
+                    mount_point: "/".to_string(),
+                    free,
+                })
+                .collect(),
+        }
+    }
 }
 
 /// A file in `/boot`.
@@ -78,9 +118,12 @@ pub enum Operation<'a> {
     Remove(&'a Kernel),
 }
 
+/// The filesystem that is too full, named by its first area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mount {
     Boot,
+    Usr,
+    Var,
     Root,
     /// `/boot` shares the root filesystem.
     BootAndRoot,
@@ -125,6 +168,8 @@ impl fmt::Display for Problem {
             } => {
                 let place = match mount {
                     Mount::Boot => "/boot",
+                    Mount::Usr => "/usr",
+                    Mount::Var => "/var",
                     Mount::Root => "/",
                     Mount::BootAndRoot => "/ and /boot",
                 };
@@ -186,7 +231,7 @@ fn check_install(backend: &dyn Backend, facts: &Facts, kernel: &Kernel, report: 
         return;
     }
     let boot_needed = boot_estimate(&facts.boot_files, &facts.running_release);
-    check_space(facts.disk, boot_needed, report);
+    check_space(facts.disk.as_ref(), boot_needed, report);
 
     let running = facts
         .installed
@@ -197,26 +242,75 @@ fn check_install(backend: &dyn Backend, facts: &Facts, kernel: &Kernel, report: 
     }
 }
 
-fn check_space(disk: Option<DiskSpace>, boot_needed: u64, report: &mut Report) {
+/// The areas that share one filesystem, and what they need together.
+struct Filesystem<'a> {
+    mount_point: &'a str,
+    free: u64,
+    needed: u64,
+    areas: Vec<Area>,
+}
+
+impl Filesystem<'_> {
+    fn mount(&self) -> Mount {
+        let has = |area| self.areas.contains(&area);
+        if self.mount_point == "/" {
+            return if has(Area::Boot) {
+                Mount::BootAndRoot
+            } else {
+                Mount::Root
+            };
+        }
+        if has(Area::Boot) {
+            Mount::Boot
+        } else if has(Area::Usr) {
+            Mount::Usr
+        } else if has(Area::Var) {
+            Mount::Var
+        } else {
+            Mount::Root
+        }
+    }
+}
+
+/// Checks every filesystem once, with the sum of what the areas on it need.
+fn check_space(disk: Option<&DiskSpace>, boot_needed: u64, report: &mut Report) {
     let Some(disk) = disk else {
         report.warnings.push(Problem::SpaceUnknown);
         return;
     };
-    let low = |mount, free, needed| {
-        (free < needed).then_some(Problem::LowSpace {
-            mount,
-            free,
-            needed,
-        })
-    };
 
-    let problem = if disk.boot_separate {
-        low(Mount::Boot, disk.boot_free, boot_needed)
-            .or_else(|| low(Mount::Root, disk.root_free, ROOT_SPACE))
-    } else {
-        low(Mount::BootAndRoot, disk.root_free, boot_needed + ROOT_SPACE)
-    };
-    report.blocks.extend(problem);
+    let mut filesystems: Vec<Filesystem> = Vec::new();
+    for space in &disk.areas {
+        let needed = match space.area {
+            Area::Boot => boot_needed,
+            Area::Usr => USR_SPACE,
+            Area::Var => VAR_SPACE,
+            Area::Root => 0,
+        };
+        match filesystems
+            .iter_mut()
+            .find(|f| f.mount_point == space.mount_point)
+        {
+            Some(filesystem) => {
+                filesystem.needed += needed;
+                filesystem.areas.push(space.area);
+            }
+            None => filesystems.push(Filesystem {
+                mount_point: &space.mount_point,
+                free: space.free,
+                needed,
+                areas: vec![space.area],
+            }),
+        }
+    }
+
+    for filesystem in filesystems.iter().filter(|f| f.free < f.needed) {
+        report.blocks.push(Problem::LowSpace {
+            mount: filesystem.mount(),
+            free: filesystem.free,
+            needed: filesystem.needed,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -261,13 +355,41 @@ mod tests {
         Facts {
             running_release: "7.3.0-15-generic".to_string(),
             installed: installed.iter().map(|r| kernel(r)).collect(),
-            disk: Some(DiskSpace {
-                boot_free: 2048 * MIB,
-                boot_separate: true,
-                root_free: 20_000 * MIB,
-            }),
+            disk: Some(layout(2048 * MIB, 20_000 * MIB)),
             boot_files: Vec::new(),
         }
+    }
+
+    /// The free space of the given areas, each with its mount point.
+    fn disk(areas: &[(Area, &str, u64)]) -> DiskSpace {
+        DiskSpace {
+            areas: areas
+                .iter()
+                .map(|(area, mount_point, free)| AreaSpace {
+                    area: *area,
+                    mount_point: mount_point.to_string(),
+                    free: *free,
+                })
+                .collect(),
+        }
+    }
+
+    /// A separate `/boot`, and everything else on `/`.
+    fn layout(boot_free: u64, root_free: u64) -> DiskSpace {
+        disk(&[
+            (Area::Boot, "/boot", boot_free),
+            (Area::Usr, "/", root_free),
+            (Area::Var, "/", root_free),
+            (Area::Root, "/", root_free),
+        ])
+    }
+
+    fn low_space(report: &Report) -> Vec<(Mount, u64)> {
+        let low = |problem: &Problem| match problem {
+            Problem::LowSpace { mount, needed, .. } => Some((*mount, *needed)),
+            _ => None,
+        };
+        report.blocks.iter().filter_map(low).collect()
     }
 
     fn boot_file(name: &str, size: u64) -> BootFile {
@@ -322,13 +444,10 @@ mod tests {
         ];
         // (100 + 2 * 100) MiB plus a quarter.
         let needed = 375 * MIB;
-        facts.disk.as_mut().unwrap().boot_free = needed - 1;
+        facts.disk = Some(layout(needed - 1, 20_000 * MIB));
         let report = run(&facts, Operation::Install(&NEW_KERNEL));
-        assert!(matches!(
-            report.blocks[..],
-            [Problem::LowSpace { needed: n, .. }] if n == needed
-        ));
-        facts.disk.as_mut().unwrap().boot_free = needed;
+        assert_eq!(low_space(&report), [(Mount::Boot, needed)]);
+        facts.disk = Some(layout(needed, 20_000 * MIB));
         assert!(run(&facts, Operation::Install(&NEW_KERNEL)).is_allowed());
     }
 
@@ -410,50 +529,116 @@ mod tests {
         let mut facts = facts(&[RUNNING]);
         let install = Operation::Install(&NEW_KERNEL);
 
-        facts.disk.as_mut().unwrap().boot_free = BOOT_SPACE - 1;
+        facts.disk = Some(layout(BOOT_SPACE - 1, 20_000 * MIB));
         let report = run(&facts, install);
-        assert!(matches!(
-            report.blocks[..],
-            [Problem::LowSpace {
-                mount: Mount::Boot,
-                ..
-            }]
-        ));
+        assert_eq!(low_space(&report), [(Mount::Boot, BOOT_SPACE)]);
 
-        facts.disk = Some(DiskSpace {
-            boot_free: BOOT_SPACE,
-            boot_separate: true,
-            root_free: ROOT_SPACE - 1,
-        });
+        facts.disk = Some(layout(BOOT_SPACE, ROOT_SPACE - 1));
         let report = run(&facts, install);
-        assert!(matches!(
-            report.blocks[..],
-            [Problem::LowSpace {
-                mount: Mount::Root,
-                ..
-            }]
-        ));
+        // `/usr` and `/var` share `/`, so it needs both.
+        assert_eq!(low_space(&report), [(Mount::Root, ROOT_SPACE)]);
 
-        facts.disk.as_mut().unwrap().root_free = ROOT_SPACE;
+        facts.disk = Some(layout(BOOT_SPACE, ROOT_SPACE));
         assert!(run(&facts, install).is_allowed());
     }
 
     #[test]
     fn adds_the_spaces_when_boot_is_not_separate() {
         let mut facts = facts(&[RUNNING]);
-        facts.disk = Some(DiskSpace {
-            boot_free: ROOT_SPACE,
-            boot_separate: false,
-            root_free: ROOT_SPACE,
-        });
+        facts.disk = Some(DiskSpace::single(ROOT_SPACE));
         let report = run(&facts, Operation::Install(&NEW_KERNEL));
-        assert!(matches!(
-            report.blocks[..],
-            [Problem::LowSpace {
-                mount: Mount::BootAndRoot,
-                ..
-            }]
-        ));
+        assert_eq!(
+            low_space(&report),
+            [(Mount::BootAndRoot, BOOT_SPACE + ROOT_SPACE)]
+        );
+
+        facts.disk = Some(DiskSpace::single(BOOT_SPACE + ROOT_SPACE));
+        assert!(run(&facts, Operation::Install(&NEW_KERNEL)).is_allowed());
+    }
+
+    #[test]
+    fn checks_a_separate_usr() {
+        let mut facts = facts(&[RUNNING]);
+        let usr = |free| {
+            disk(&[
+                (Area::Boot, "/boot", 5000 * MIB),
+                (Area::Usr, "/usr", free),
+                (Area::Var, "/", 5000 * MIB),
+                (Area::Root, "/", 5000 * MIB),
+            ])
+        };
+        facts.disk = Some(usr(USR_SPACE - 1));
+        let report = run(&facts, Operation::Install(&NEW_KERNEL));
+        assert_eq!(low_space(&report), [(Mount::Usr, USR_SPACE)]);
+
+        facts.disk = Some(usr(USR_SPACE));
+        assert!(run(&facts, Operation::Install(&NEW_KERNEL)).is_allowed());
+    }
+
+    #[test]
+    fn checks_a_separate_var() {
+        let mut facts = facts(&[RUNNING]);
+        facts.disk = Some(disk(&[
+            (Area::Boot, "/", 5000 * MIB),
+            (Area::Usr, "/", 5000 * MIB),
+            (Area::Var, "/var", VAR_SPACE - 1),
+            (Area::Root, "/", 5000 * MIB),
+        ]));
+        let report = run(&facts, Operation::Install(&NEW_KERNEL));
+        assert_eq!(low_space(&report), [(Mount::Var, VAR_SPACE)]);
+    }
+
+    #[test]
+    fn adds_the_needs_of_areas_on_the_same_separate_filesystem() {
+        let mut facts = facts(&[RUNNING]);
+        let data = |free| {
+            disk(&[
+                (Area::Boot, "/boot", 5000 * MIB),
+                (Area::Usr, "/data", free),
+                (Area::Var, "/data", free),
+                (Area::Root, "/", 5000 * MIB),
+            ])
+        };
+        facts.disk = Some(data(ROOT_SPACE - 1));
+        let report = run(&facts, Operation::Install(&NEW_KERNEL));
+        // Named by its first area.
+        assert_eq!(low_space(&report), [(Mount::Usr, ROOT_SPACE)]);
+
+        facts.disk = Some(data(ROOT_SPACE));
+        assert!(run(&facts, Operation::Install(&NEW_KERNEL)).is_allowed());
+    }
+
+    #[test]
+    fn reports_every_filesystem_that_is_too_full() {
+        let mut facts = facts(&[RUNNING]);
+        facts.disk = Some(disk(&[
+            (Area::Boot, "/boot", 1),
+            (Area::Usr, "/usr", 2),
+            (Area::Var, "/var", 3),
+            (Area::Root, "/", 4),
+        ]));
+        let report = run(&facts, Operation::Install(&NEW_KERNEL));
+        let mounts: Vec<Mount> = low_space(&report).into_iter().map(|(m, _)| m).collect();
+        assert_eq!(mounts, [Mount::Boot, Mount::Usr, Mount::Var]);
+    }
+
+    #[test]
+    fn skips_the_areas_that_do_not_exist() {
+        // A system that boots without `/boot`: only `/usr` and `/var` are checked.
+        let mut facts = facts(&[RUNNING]);
+        let without_boot = |free| {
+            disk(&[
+                (Area::Usr, "/", free),
+                (Area::Var, "/", free),
+                (Area::Root, "/", free),
+            ])
+        };
+        facts.disk = Some(without_boot(ROOT_SPACE - 1));
+        let report = run(&facts, Operation::Install(&NEW_KERNEL));
+        assert_eq!(low_space(&report), [(Mount::Root, ROOT_SPACE)]);
+
+        facts.disk = Some(without_boot(ROOT_SPACE));
+        assert!(run(&facts, Operation::Install(&NEW_KERNEL)).is_allowed());
     }
 
     #[test]
@@ -476,6 +661,17 @@ mod tests {
             low.to_string(),
             "/boot has 100 MiB free, 200 MiB are needed"
         );
+        let usr = Problem::LowSpace {
+            mount: Mount::Usr,
+            free: 10 * MIB,
+            needed: USR_SPACE,
+        };
+        assert_eq!(usr.to_string(), "/usr has 10 MiB free, 768 MiB are needed");
+    }
+
+    #[test]
+    fn keeps_the_total_for_the_root_filesystem() {
+        assert_eq!(ROOT_SPACE, 1536 * MIB);
     }
 
     use std::sync::LazyLock;

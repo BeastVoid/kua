@@ -110,7 +110,7 @@ fn check_support(
         return Err(Unsupported::Container);
     }
     // SteamOS derives from Arch but has a read-only system.
-    if root.join("run/ostree-booted").exists() || os.id == "steamos" {
+    if root.join("run/ostree-booted").exists() || os.id == "steamos" || usr_is_read_only(root) {
         return Err(Unsupported::Immutable);
     }
     if !matches!(arch, "x86_64" | "x86" | "i386" | "i486" | "i586" | "i686") {
@@ -120,6 +120,68 @@ fn check_support(
         .filter_map(Family::from_id)
         .find(|family| root.join(family.program()).exists())
         .ok_or(Unsupported::Distro)
+}
+
+/// Whether the filesystem of `/usr` is mounted read-only, as on immutable distros.
+/// An unreadable mount table means no.
+fn usr_is_read_only(root: &Path) -> bool {
+    read(root, "proc/self/mountinfo").is_some_and(|table| mount_is_read_only(&table, "/usr"))
+}
+
+/// Looks up the mount that holds `path` in the text of `/proc/self/mountinfo`.
+///
+/// A line is: `id parent major:minor root mount-point mount-options [tags] - type source
+/// super-options`. Only the options of the mount count, not those of the filesystem.
+fn mount_is_read_only(table: &str, path: &str) -> bool {
+    let mut found: Option<(usize, bool)> = None;
+    for line in table.lines() {
+        let mut fields = line.split(' ');
+        let (Some(point), Some(options)) = (fields.nth(4), fields.next()) else {
+            continue;
+        };
+        let point = unescape(point);
+        let holds = path == point
+            || point == "/"
+            || path
+                .strip_prefix(point.as_str())
+                .is_some_and(|rest| rest.starts_with('/'));
+        // The longest mount point wins, and the last of equals, as it is stacked on top.
+        if holds && found.is_none_or(|(length, _)| point.len() >= length) {
+            found = Some((point.len(), options.split(',').any(|option| option == "ro")));
+        }
+    }
+    found.is_some_and(|(_, read_only)| read_only)
+}
+
+/// Decodes the `\040` style octal escapes of the mount table.
+fn unescape(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\\' {
+            if let Some(byte) = octal_byte(&bytes[index + 1..]) {
+                decoded.push(byte);
+                index += 4;
+                continue;
+            }
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// The byte written as three octal digits at the start of `digits`.
+fn octal_byte(digits: &[u8]) -> Option<u8> {
+    let digits = digits.get(..3)?;
+    if !digits.iter().all(|digit| (b'0'..=b'7').contains(digit)) {
+        return None;
+    }
+    let value = digits
+        .iter()
+        .fold(0u32, |sum, digit| sum * 8 + u32::from(digit - b'0'));
+    u8::try_from(value).ok()
 }
 
 fn is_container(root: &Path) -> bool {
@@ -227,5 +289,110 @@ mod tests {
     fn rejects_other_architectures() {
         let files = [("proc/sys/kernel/arch", "aarch64")];
         assert_eq!(support("arm", &files), Err(Unsupported::Architecture));
+    }
+
+    const ROOT_RW: &str = "22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw\n";
+    const ROOT_RO: &str = "22 1 8:2 / / ro,relatime shared:1 - ext4 /dev/sda2 ro\n";
+    const USR_RO: &str = "23 22 8:3 / /usr ro,relatime shared:2 - ext4 /dev/sda3 rw\n";
+    const USR_RW: &str = "23 22 8:3 / /usr rw,relatime shared:2 - ext4 /dev/sda3 rw\n";
+
+    fn apt_system(name: &str, mounts: &str) -> Result<Family, Unsupported> {
+        let files = [
+            ("etc/os-release", "ID=debian"),
+            ("usr/bin/apt-get", ""),
+            KERNEL,
+            ARCH,
+            ("proc/self/mountinfo", mounts),
+        ];
+        support(name, &files)
+    }
+
+    #[test]
+    fn accepts_a_writable_system() {
+        assert_eq!(apt_system("mount-rw", ROOT_RW), Ok(Family::Apt));
+        let separate = format!("{ROOT_RW}{USR_RW}");
+        assert_eq!(apt_system("mount-usr-rw", &separate), Ok(Family::Apt));
+    }
+
+    #[test]
+    fn rejects_a_read_only_root() {
+        assert_eq!(apt_system("mount-ro", ROOT_RO), Err(Unsupported::Immutable));
+    }
+
+    #[test]
+    fn rejects_a_read_only_usr_on_a_writable_root() {
+        let mounts = format!("{ROOT_RW}{USR_RO}");
+        assert_eq!(
+            apt_system("mount-usr-ro", &mounts),
+            Err(Unsupported::Immutable)
+        );
+    }
+
+    #[test]
+    fn accepts_a_writable_usr_on_a_read_only_root() {
+        let mounts = format!("{ROOT_RO}{USR_RW}");
+        assert_eq!(apt_system("mount-usr-rw-root-ro", &mounts), Ok(Family::Apt));
+    }
+
+    #[test]
+    fn does_not_block_without_a_readable_mount_table() {
+        let files = [
+            ("etc/os-release", "ID=debian"),
+            ("usr/bin/apt-get", ""),
+            KERNEL,
+            ARCH,
+        ];
+        assert_eq!(support("mount-missing", &files), Ok(Family::Apt));
+        assert_eq!(
+            apt_system("mount-garbage", "garbage\n\nx y z\n"),
+            Ok(Family::Apt)
+        );
+    }
+
+    #[test]
+    fn reads_only_the_options_of_the_mount() {
+        // `ro` is a super block option here, the mount itself is writable.
+        let table = "22 1 8:2 / / rw,relatime - ext4 /dev/sda2 ro,errors=remount-ro\n";
+        assert!(!mount_is_read_only(table, "/usr"));
+        // An option that only contains the letters is not `ro`.
+        let table = "22 1 8:2 / / rw,nosuid,errors=ro,relatime - ext4 /dev/sda2 rw\n";
+        assert!(!mount_is_read_only(table, "/usr"));
+    }
+
+    #[test]
+    fn uses_the_longest_and_the_last_mount_point() {
+        // A read-only mount below /usr does not make /usr read-only.
+        let below = format!("{ROOT_RW}23 22 8:3 / /usr/lib ro - ext4 /dev/sda3 rw\n");
+        assert!(!mount_is_read_only(&below, "/usr"));
+        // A name that only starts like /usr is another place.
+        let near = format!("{ROOT_RW}23 22 8:3 / /usr2 ro - ext4 /dev/sda3 rw\n");
+        assert!(!mount_is_read_only(&near, "/usr"));
+        // Stacked mounts: the last one is the visible one.
+        let stacked = format!("{ROOT_RW}{USR_RW}24 22 8:3 / /usr ro - ext4 /dev/sda3 rw\n");
+        assert!(mount_is_read_only(&stacked, "/usr"));
+        let reverse = format!("{ROOT_RW}{USR_RO}24 22 8:3 / /usr rw - ext4 /dev/sda3 rw\n");
+        assert!(!mount_is_read_only(&reverse, "/usr"));
+    }
+
+    #[test]
+    fn decodes_escaped_mount_points() {
+        assert_eq!(unescape("/mnt/a\\040b\\134c\\011d"), "/mnt/a b\\c\td");
+        assert_eq!(unescape("/plain"), "/plain");
+        // Not three octal digits, or more than a byte: kept as written.
+        assert_eq!(unescape("/a\\04"), "/a\\04");
+        assert_eq!(unescape("/a\\999"), "/a\\999");
+        assert_eq!(unescape("/a\\777"), "/a\\777");
+        assert_eq!(unescape("trailing\\"), "trailing\\");
+
+        let table = format!("{ROOT_RW}40 22 8:4 / /srv/my\\040disk ro - ext4 /dev/sda4 rw\n");
+        assert!(mount_is_read_only(&table, "/srv/my disk/file"));
+        assert!(!mount_is_read_only(&table, "/usr"));
+    }
+
+    #[test]
+    fn ignores_malformed_lines() {
+        let table = "short line\n1 2 3\n\n22 1 8:2 / / rw - ext4 /dev/sda2 rw\n";
+        assert!(!mount_is_read_only(table, "/usr"));
+        assert!(!mount_is_read_only("", "/usr"));
     }
 }
