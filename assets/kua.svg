@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- Background -->
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="#1f3a5f"/>
+
+  <!-- Chip pins -->
+  <g stroke="#8fb3d9" stroke-width="7" stroke-linecap="round">
+    <path d="M46 20v12M64 20v12M82 20v12M46 96v12M64 96v12M82 96v12"/>
+    <path d="M20 46h12M20 64h12M20 82h12M96 46h12M96 64h12M96 82h12"/>
+  </g>
+
+  <!-- Kernel chip -->
+  <rect x="30" y="30" width="68" height="68" rx="10" fill="#f4f7fb"/>
+
+  <!-- Upgrade arrow -->
+  <path d="M64 41 86 65H74v22H54V65H42z" fill="#f08c2e"/>
+</svg>

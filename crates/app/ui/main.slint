@@ -1,0 +1,98 @@
+import { GroupBox, Palette, VerticalBox } from "std-widgets.slint";
+
+component InfoRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+
+    spacing: 12px;
+
+    Text {
+        text: root.label;
+        width: 130px;
+        opacity: 70%;
+    }
+
+    Text {
+        text: root.value;
+        horizontal-stretch: 1;
+        overflow: elide;
+    }
+}
+
+export component MainWindow inherits Window {
+    in property <string> app-version;
+    in property <string> distro;
+    in property <string> kernel;
+    in property <string> architecture;
+    in property <string> package-manager;
+    // Empty when the system is supported.
+    in property <string> unsupported-reason;
+
+    title: "KUA - Kernel Upgrade App";
+    icon: @image-url("../../../assets/kua.svg");
+    preferred-width: 520px;
+    preferred-height: 340px;
+    min-width: 400px;
+
+    VerticalBox {
+        alignment: start;
+        spacing: 12px;
+
+        Text {
+            text: "Kernel Upgrade App " + root.app-version;
+            font-size: 20px;
+            font-weight: 700;
+        }
+
+        if root.unsupported-reason != "": Rectangle {
+            border-width: 2px;
+            border-color: #d9534f;
+            border-radius: 6px;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 4px;
+
+                Text {
+                    text: "Unsupported system";
+                    font-weight: 700;
+                    color: Palette.foreground;
+                }
+
+                Text {
+                    text: "KUA will not change anything: " + root.unsupported-reason + ".";
+                    wrap: word-wrap;
+                    color: Palette.foreground;
+                }
+            }
+        }
+
+        GroupBox {
+            title: "System";
+
+            VerticalLayout {
+                spacing: 8px;
+
+                InfoRow {
+                    label: "Distro";
+                    value: root.distro;
+                }
+
+                InfoRow {
+                    label: "Running kernel";
+                    value: root.kernel;
+                }
+
+                InfoRow {
+                    label: "Architecture";
+                    value: root.architecture;
+                }
+
+                InfoRow {
+                    label: "Package manager";
+                    value: root.package-manager;
+                }
+            }
+        }
+    }
+}
