@@ -81,6 +81,20 @@ impl<R: CommandRunner> Backend for AptBackend<R> {
         ))
     }
 
+    fn flavour(&self, kernel: &Kernel) -> String {
+        // The flavour starts at the first part that begins with a letter,
+        // as in `7.3.0-15-azure-fde` or `6.12.9+deb13-cloud-amd64`.
+        let release = release_of(&kernel.package).unwrap_or_default();
+        release
+            .split('-')
+            .skip(1)
+            .skip_while(|part| {
+                !part.starts_with(|c: char| c.is_ascii_alphabetic()) || part.starts_with("rc")
+            })
+            .collect::<Vec<_>>()
+            .join("-")
+    }
+
     fn is_running(&self, kernel: &Kernel, release: &str) -> bool {
         release_of(&kernel.package) == Some(release)
     }
@@ -263,6 +277,19 @@ mod tests {
                 "linux-image-7.3.0-15-generic"
             ]
         );
+    }
+
+    #[test]
+    fn reads_the_flavour() {
+        let backend = AptBackend::new(FakeRunner(Vec::new()));
+        for (package, flavour) in [
+            ("linux-image-7.3.0-15-generic", "generic"),
+            ("linux-image-unsigned-7.3.0-1005-azure-fde", "azure-fde"),
+            ("linux-image-6.12.9+deb13-cloud-amd64", "cloud-amd64"),
+            ("linux-image-7.4.0-rc1-amd64", "amd64"),
+        ] {
+            assert_eq!(backend.flavour(&kernel(package).unwrap()), flavour);
+        }
     }
 
     #[test]

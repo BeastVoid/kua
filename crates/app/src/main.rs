@@ -1,6 +1,12 @@
+mod catalog;
+
 use std::path::Path;
 
-use kua_core::System;
+use kua_backends::AptBackend;
+use kua_core::{Family, System};
+use slint::{ModelRc, VecModel};
+
+use crate::catalog::{Catalog, Row};
 
 slint::include_modules!();
 
@@ -52,8 +58,57 @@ impl Summary {
     }
 }
 
+fn model(rows: Vec<Row>) -> ModelRc<KernelRow> {
+    let rows: Vec<KernelRow> = rows
+        .into_iter()
+        .map(|row| KernelRow {
+            version: row.version.into(),
+            package: row.package.into(),
+            running: row.running,
+            older: row.older,
+            release_candidate: row.release_candidate,
+        })
+        .collect();
+    ModelRc::new(VecModel::from(rows))
+}
+
+/// Fills the lists in the background, as the package manager can be slow.
+fn load_kernels(window: &MainWindow, system: &System) {
+    match system.support {
+        Ok(Family::Apt) => {}
+        Ok(family) => {
+            let message = format!("Listing kernels with {family} is not available yet.");
+            window.set_list_message(message.into());
+            return;
+        }
+        Err(_) => return,
+    }
+    window.set_list_message("Loading kernels...".into());
+
+    let window = window.as_weak();
+    let release = system.kernel.clone();
+    std::thread::spawn(move || {
+        let backend: AptBackend = AptBackend::default();
+        let result = Catalog::load(&backend, &release);
+        // Fails only if the window is already closed.
+        let _ = window.upgrade_in_event_loop(move |window| match result {
+            Ok(catalog) => {
+                window.set_installed(model(catalog.installed));
+                window.set_available(model(catalog.available));
+                window.set_all_available(model(catalog.all_available));
+                window.set_list_message("".into());
+            }
+            Err(error) => {
+                let message = format!("Could not list the kernels. {error}");
+                window.set_list_message(message.into());
+            }
+        });
+    });
+}
+
 fn main() -> Result<(), slint::PlatformError> {
-    let summary = Summary::new(&kua_core::detect(Path::new("/")));
+    let system = kua_core::detect(Path::new("/"));
+    let summary = Summary::new(&system);
 
     // Text output for terminals without a graphical session.
     if std::env::args().any(|arg| arg == "--info") {
@@ -68,6 +123,7 @@ fn main() -> Result<(), slint::PlatformError> {
     window.set_architecture(summary.architecture.into());
     window.set_package_manager(summary.package_manager.into());
     window.set_unsupported_reason(summary.unsupported_reason.into());
+    load_kernels(&window, &system);
     window.run()
 }
 

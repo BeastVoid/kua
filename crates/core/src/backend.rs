@@ -44,6 +44,9 @@ pub trait Backend {
     /// Kernels offered by the configured repositories.
     fn available(&self) -> Result<Vec<Kernel>, BackendError>;
 
+    /// The variant of `kernel`, such as `generic`. Empty if it has none.
+    fn flavour(&self, kernel: &Kernel) -> String;
+
     /// Whether `kernel` is the one reported by `uname -r` as `release`.
     fn is_running(&self, kernel: &Kernel, release: &str) -> bool;
 }

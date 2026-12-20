@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+kua-backends = { path = "../backends" }
 kua-core = { path = "../core" }
 # No Qt backend, so the binary does not depend on the Qt libraries of the system.
 slint = { version = "1.19", default-features = false, features = [

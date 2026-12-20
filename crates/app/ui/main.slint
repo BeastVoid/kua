@@ -1,4 +1,12 @@
-import { GroupBox, Palette, VerticalBox } from "std-widgets.slint";
+import { CheckBox, ListView, Palette, VerticalBox } from "std-widgets.slint";
+
+export struct KernelRow {
+    version: string,
+    package: string,
+    running: bool,
+    older: bool,
+    release-candidate: bool,
+}
 
 component InfoRow inherits HorizontalLayout {
     in property <string> label;
@@ -19,6 +27,166 @@ component InfoRow inherits HorizontalLayout {
     }
 }
 
+component Badge inherits Rectangle {
+    in property <string> text;
+
+    border-width: 1px;
+    border-color: Palette.accent-background;
+    border-radius: 4px;
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+
+        Text {
+            text: root.text;
+            font-size: 11px;
+            color: Palette.foreground;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component KernelList inherits ListView {
+    in property <[KernelRow]> rows;
+
+    for row in root.rows: HorizontalLayout {
+        padding: 6px;
+        spacing: 8px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+
+            Text {
+                text: row.version;
+                overflow: elide;
+            }
+
+            Text {
+                text: row.package;
+                font-size: 11px;
+                opacity: 60%;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            HorizontalLayout {
+                spacing: 6px;
+
+                if row.release-candidate: Badge {
+                    text: "RC";
+                }
+                if row.running: Badge {
+                    text: "Running";
+                }
+                if row.older: Badge {
+                    text: "Older";
+                }
+            }
+        }
+    }
+}
+
+// The standard tabs have no colour settings, and their headers have low contrast.
+component TabHeader inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback activated();
+    // An arrow key was pressed.
+    callback switch-tab();
+
+    forward-focus: keys;
+    height: 36px;
+    horizontal-stretch: 1;
+    background: root.selected || touch.has-hover ? Palette.foreground.with-alpha(0.08) : transparent;
+
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-action-default => {
+        root.activated();
+    }
+
+    keys := FocusScope {
+        // The focus outline is only for keyboard users.
+        focus-on-click: false;
+
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                root.switch-tab();
+                return accept;
+            }
+            if (event.text == Key.Return || event.text == " ") {
+                root.activated();
+                return accept;
+            }
+            reject
+        }
+
+        touch := TouchArea {
+            clicked => {
+                root.activated();
+            }
+        }
+    }
+
+    Text {
+        text: root.text;
+        color: Palette.foreground;
+        opacity: root.selected ? 100% : 75%;
+        font-weight: root.selected ? 700 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    // Marks the selected tab, and separates the headers from the content.
+    Rectangle {
+        y: parent.height - self.height;
+        height: root.selected ? 3px : 1px;
+        background: root.selected ? Palette.accent-background : Palette.foreground.with-alpha(0.3);
+    }
+
+    if keys.has-focus: Rectangle {
+        border-width: 2px;
+        border-color: Palette.accent-background;
+        border-radius: 4px;
+    }
+}
+
+component TabBar inherits HorizontalLayout {
+    in-out property <int> current;
+
+    accessible-role: tab-list;
+
+    installed := TabHeader {
+        text: "Installed";
+        selected: root.current == 0;
+        activated => {
+            root.current = 0;
+        }
+        switch-tab => {
+            root.current = 1;
+            available.focus();
+        }
+    }
+
+    available := TabHeader {
+        text: "Available";
+        selected: root.current == 1;
+        activated => {
+            root.current = 1;
+        }
+        switch-tab => {
+            root.current = 0;
+            installed.focus();
+        }
+    }
+}
+
 export component MainWindow inherits Window {
     in property <string> app-version;
     in property <string> distro;
@@ -27,15 +195,23 @@ export component MainWindow inherits Window {
     in property <string> package-manager;
     // Empty when the system is supported.
     in property <string> unsupported-reason;
+    // Shown instead of the lists while loading, or when they cannot be shown.
+    in property <string> list-message;
+    in property <[KernelRow]> installed;
+    in property <[KernelRow]> available;
+    in property <[KernelRow]> all-available;
+    // Kept here, so that switching tabs does not reset them.
+    private property <int> current-tab;
+    private property <bool> show-all;
 
     title: "KUA - Kernel Upgrade App";
     icon: @image-url("../../../assets/kua.svg");
-    preferred-width: 520px;
-    preferred-height: 340px;
-    min-width: 400px;
+    preferred-width: 640px;
+    preferred-height: 560px;
+    min-width: 420px;
+    min-height: 420px;
 
     VerticalBox {
-        alignment: start;
         spacing: 12px;
 
         Text {
@@ -67,30 +243,65 @@ export component MainWindow inherits Window {
             }
         }
 
-        GroupBox {
-            title: "System";
+        VerticalLayout {
+            spacing: 6px;
 
-            VerticalLayout {
-                spacing: 8px;
+            InfoRow {
+                label: "Distro";
+                value: root.distro;
+            }
 
-                InfoRow {
-                    label: "Distro";
-                    value: root.distro;
+            InfoRow {
+                label: "Running kernel";
+                value: root.kernel;
+            }
+
+            InfoRow {
+                label: "Architecture";
+                value: root.architecture;
+            }
+
+            InfoRow {
+                label: "Package manager";
+                value: root.package-manager;
+            }
+        }
+
+        if root.list-message != "": Text {
+            text: root.list-message;
+            wrap: word-wrap;
+            vertical-stretch: 1;
+        }
+
+        if root.list-message == "" && root.unsupported-reason == "": VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 6px;
+
+            TabBar {
+                current <=> root.current-tab;
+            }
+
+            if root.current-tab == 0: KernelList {
+                rows: root.installed;
+            }
+
+            if root.current-tab == 1: VerticalLayout {
+                spacing: 6px;
+
+                CheckBox {
+                    text: "Show all flavours";
+                    checked <=> root.show-all;
                 }
 
-                InfoRow {
-                    label: "Running kernel";
-                    value: root.kernel;
+                property <[KernelRow]> rows: root.show-all ? root.all-available : root.available;
+
+                if self.rows.length == 0: Text {
+                    text: "No new kernels are available.";
+                    vertical-stretch: 1;
                 }
 
-                InfoRow {
-                    label: "Architecture";
-                    value: root.architecture;
-                }
-
-                InfoRow {
-                    label: "Package manager";
-                    value: root.package-manager;
+                if self.rows.length > 0: KernelList {
+                    rows: parent.rows;
                 }
             }
         }
