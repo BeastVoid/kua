@@ -1,0 +1,9 @@
+[package]
+name = "kua-backends"
+description = "Package manager backends for KUA"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kua-core = { path = "../core" }
