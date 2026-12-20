@@ -1,0 +1,65 @@
+name: Release
+
+# Publishes a release when main receives a version that has none yet.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+jobs:
+  release:
+    # Building on an older Ubuntu keeps the binary usable on older distros.
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read version
+        id: version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "kua") | .version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" > /dev/null 2>&1; then
+            echo "::notice::Release v$version already exists, nothing to publish."
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install dependencies
+        if: steps.version.outputs.publish == 'true'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev
+
+      - name: Test and build
+        if: steps.version.outputs.publish == 'true'
+        run: |
+          cargo test --workspace --locked
+          cargo build --workspace --release --locked
+
+      - name: Publish release
+        if: steps.version.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          archive="KUA-$VERSION-x86_64.tar.gz"
+          mkdir dist
+          cp target/release/kua LICENSE README.md dist/
+          tar -czf "$archive" -C dist .
+          sha256sum "$archive" > "$archive.sha256"
+
+          # Versions below 1.0 are marked as pre-releases.
+          flags=()
+          if [[ $VERSION == 0.* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "v$VERSION" "$archive" "$archive.sha256" \
+            --target "$GITHUB_SHA" \
+            --title "KUA $VERSION" \
+            --generate-notes \
+            "${flags[@]}"

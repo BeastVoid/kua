@@ -2,7 +2,7 @@
 
 A simple app to update or change the Linux kernel, written in Rust.
 
-> **Status: early development (0.1).** KUA only detects your system for now.
+> **Status: early development.** KUA only shows information about your system for now.
 > It does not install, remove or change anything.
 
 ## Supported systems
@@ -20,15 +20,21 @@ Virtual machines work.
 
 ## Download
 
-No releases yet. They will be published on the GitHub Releases page starting with 1.0.
+Get the latest version from the [GitHub Releases page](https://github.com/BeastVoid/kua/releases).
+Versions below 1.0 are pre-releases.
+
+```sh
+tar -xzf KUA-*-x86_64.tar.gz
+./kua
+```
 
 ## Build from source
 
 1. Install Rust with [rustup](https://rustup.rs).
-2. Install a C linker:
-   - `apt`: `sudo apt install build-essential`
-   - `dnf`: `sudo dnf install gcc`
-   - `pacman`: `sudo pacman -S base-devel`
+2. Install the build dependencies:
+   - `apt`: `sudo apt install build-essential pkg-config libfontconfig1-dev`
+   - `dnf`: `sudo dnf install gcc pkgconf-pkg-config fontconfig-devel`
+   - `pacman`: `sudo pacman -S base-devel fontconfig`
 3. In the project folder, run:
 
 ```sh
@@ -36,7 +42,19 @@ cargo build --release
 ./target/release/kua
 ```
 
+Use `./target/release/kua --info` to print the system information without opening a window.
+
 Run the tests with `cargo test --workspace`.
+
+## Testing
+
+KUA is tested on three virtual machines, one for each supported package manager:
+
+| Package manager | OS | Desktop |
+|---|---|---|
+| `apt` | Xubuntu 26.10 | Xfce |
+| `dnf` | Fedora 45 Workstation | GNOME |
+| `pacman` | CachyOS (Arch-based) | KDE Plasma |
 
 ## Roadmap
 
