@@ -5,4 +5,7 @@ resolver = "2"
 [workspace.package]
 version = "0.2.0"
 edition = "2021"
+# What the dependencies need, today `parlance` of Slint. Older versions stop at once
+# with a clear message. Dependabot updates can raise it.
+rust-version = "1.96"
 license = "GPL-3.0-or-later"

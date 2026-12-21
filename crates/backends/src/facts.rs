@@ -19,5 +19,7 @@ pub fn gather_facts(
         installed: backend.installed()?,
         disk: disk_space(runner).ok(),
         boot_files: boot_files(boot_dir),
+        // Asked for a kernel to install, when there is one.
+        install_size: None,
     })
 }

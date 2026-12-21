@@ -3,22 +3,19 @@
 use std::io::{self, Write};
 
 use kua_core::protocol::{exit, Action, Message};
-use kua_core::{check, Backend, BackendError, Facts, Kernel, Operation, Report};
+use kua_core::{check, Backend, BackendError, Facts, InstallSize, Kernel, Operation, Report};
 
 use crate::request::{Mode, Request};
 
 /// Makes the changes. Called only after the safety checks allowed them.
 pub trait Executor {
-    fn run(&self, action: Action, kernel: &Kernel) -> Result<(), String>;
-}
-
-/// Until the backends can change kernels.
-pub struct NotImplemented;
-
-impl Executor for NotImplemented {
-    fn run(&self, _action: Action, _kernel: &Kernel) -> Result<(), String> {
-        Err("changing kernels is not implemented yet".to_string())
-    }
+    /// `progress` gets what the package manager prints, line by line, as it prints it.
+    fn run(
+        &self,
+        action: Action,
+        kernel: &Kernel,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<(), String>;
 }
 
 pub struct Services<'a> {
@@ -41,17 +38,30 @@ pub struct Logged<'a> {
 }
 
 impl Executor for Logged<'_> {
-    fn run(&self, action: Action, kernel: &Kernel) -> Result<(), String> {
+    fn run(
+        &self,
+        action: Action,
+        kernel: &Kernel,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<(), String> {
         (self.record)(&format!("start {action} {}", kernel.package))
             .map_err(|error| format!("could not write the log: {error}"))?;
-        self.inner.run(action, kernel)
+        self.inner.run(action, kernel, progress)
     }
+}
+
+/// What reading the system and checking the request gave.
+struct Evaluation {
+    kernel: Kernel,
+    report: Report,
+    /// What an installation takes, when the package manager says.
+    size: Option<InstallSize>,
 }
 
 /// Reads the system and checks the request against it. On failure, the message and the
 /// exit code to give.
-fn evaluate(request: &Request, services: &Services) -> Result<(Kernel, Report), (Message, i32)> {
-    let facts =
+fn evaluate(request: &Request, services: &Services) -> Result<Evaluation, (Message, i32)> {
+    let mut facts =
         (services.facts)().map_err(|error| (Message::Failed(error.to_string()), exit::FAILED))?;
     let found = match find_kernel(request, services.backend, &facts) {
         Ok(Some(kernel)) => kernel,
@@ -66,22 +76,40 @@ fn evaluate(request: &Request, services: &Services) -> Result<(Kernel, Report), 
     };
 
     let operation = match request.action {
-        Action::Install => Operation::Install(&found),
+        Action::Install => {
+            // If the package manager cannot tell, the checks use fixed amounts.
+            facts.install_size = services.backend.install_size(&found).ok().flatten();
+            Operation::Install(&found)
+        }
         Action::Remove => Operation::Remove(&found),
     };
     let report = check(services.backend, &facts, operation);
-    Ok((found, report))
+    Ok(Evaluation {
+        kernel: found,
+        report,
+        size: facts.install_size,
+    })
 }
 
 /// Handles a request and returns the exit code, see [`exit`].
 pub fn handle(request: &Request, services: &Services, out: &mut dyn Write) -> i32 {
-    let (_, report) = match evaluate(request, services) {
+    let first = match evaluate(request, services) {
         Ok(result) => result,
         Err((message, code)) => {
             say(out, &message);
             return code;
         }
     };
+    let report = first.report;
+    if let Some(size) = first.size {
+        say(
+            out,
+            &Message::Size {
+                download: size.download,
+                installed: size.installed,
+            },
+        );
+    }
     for problem in &report.blocks {
         say(out, &Message::Block(problem.clone()));
     }
@@ -100,22 +128,26 @@ pub fn handle(request: &Request, services: &Services, out: &mut dyn Write) -> i3
     // The system can change between the first check and now, for example if another
     // program installs a kernel or fills the disk. It is read again right before the
     // change, and only a change that is still allowed goes on.
-    let (found, report) = match evaluate(request, services) {
+    let second = match evaluate(request, services) {
         Ok(result) => result,
         Err((message, code)) => {
             say(out, &message);
             return code;
         }
     };
-    if !report.is_allowed() {
-        for problem in &report.blocks {
+    if !second.report.is_allowed() {
+        for problem in &second.report.blocks {
             say(out, &Message::Block(problem.clone()));
         }
         say(out, &Message::Refused);
         return exit::REFUSED;
     }
 
-    match services.executor.run(request.action, &found) {
+    let mut progress = |line: &str| say(out, &Message::Log(line.to_string()));
+    match services
+        .executor
+        .run(request.action, &second.kernel, &mut progress)
+    {
         Ok(()) => {
             say(out, &Message::Done);
             exit::OK
@@ -157,9 +189,16 @@ mod tests {
         }
     }
 
-    struct FakeBackend;
+    /// `size` is what the package manager says an installation takes.
+    struct FakeBackend {
+        size: Option<InstallSize>,
+    }
 
     impl Backend for FakeBackend {
+        fn install_size(&self, _kernel: &Kernel) -> Result<Option<InstallSize>, BackendError> {
+            Ok(self.size)
+        }
+
         fn family(&self) -> Family {
             Family::Apt
         }
@@ -189,7 +228,12 @@ mod tests {
     }
 
     impl Executor for Recorder {
-        fn run(&self, action: Action, kernel: &Kernel) -> Result<(), String> {
+        fn run(
+            &self,
+            action: Action,
+            kernel: &Kernel,
+            _progress: &mut dyn FnMut(&str),
+        ) -> Result<(), String> {
             self.done
                 .borrow_mut()
                 .push(format!("{action} {}", kernel.package));
@@ -207,6 +251,7 @@ mod tests {
             installed: installed.iter().map(|r| kernel(r)).collect(),
             disk: Some(DiskSpace::single(50 << 30)),
             boot_files: Vec::new(),
+            install_size: None,
         })
     }
 
@@ -226,7 +271,7 @@ mod tests {
     ) -> (i32, Vec<String>) {
         let facts = move || facts.clone();
         let services = Services {
-            backend: &FakeBackend,
+            backend: &FakeBackend { size: None },
             executor,
             facts: &facts,
         };
@@ -320,7 +365,7 @@ mod tests {
             readings[index].clone()
         };
         let services = Services {
-            backend: &FakeBackend,
+            backend: &FakeBackend { size: None },
             executor,
             facts: &facts,
         };
@@ -367,6 +412,120 @@ mod tests {
             &recorder,
             vec![facts(&[RUNNING]), facts(&[RUNNING, "7.3.0-16-generic"])],
         );
+        assert_eq!(code, exit::OK);
+    }
+
+    /// Runs a request against a backend that says an installation takes `size`.
+    fn run_with_size(
+        request: &Request,
+        executor: &dyn Executor,
+        size: InstallSize,
+    ) -> (i32, Vec<String>) {
+        let read = || facts(&[RUNNING]);
+        let backend = FakeBackend { size: Some(size) };
+        let services = Services {
+            backend: &backend,
+            executor,
+            facts: &read,
+        };
+        let mut out = Vec::new();
+        let code = handle(request, &services, &mut out);
+        let text = String::from_utf8(out).unwrap();
+        (code, text.lines().map(String::from).collect())
+    }
+
+    const SMALL: InstallSize = InstallSize {
+        download: 190_000_000,
+        installed: 308_000_000,
+    };
+
+    #[test]
+    fn tells_what_an_installation_takes() {
+        let recorder = Recorder::default();
+        let install = request(Mode::Check, Action::Install, "7.3.0-16-generic");
+        let (code, lines) = run_with_size(&install, &recorder, SMALL);
+        assert_eq!(code, exit::OK);
+        assert_eq!(lines, ["size 190000000 308000000", "result ok"]);
+
+        // A removal takes nothing to download.
+        let removal = request(Mode::Check, Action::Remove, "7.3.0-9-generic");
+        let (_, lines) = run(&removal, &recorder, facts(&[RUNNING, "7.3.0-9-generic"]));
+        assert!(
+            lines.iter().all(|line| !line.starts_with("size")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn the_size_decides_if_there_is_room() {
+        let recorder = Recorder::default();
+        let request = request(Mode::Execute, Action::Install, "7.3.0-16-generic");
+        // 50 GiB are free, but this needs more.
+        let huge = InstallSize {
+            download: 30_000_000_000,
+            installed: 60_000_000_000,
+        };
+        let (code, lines) = run_with_size(&request, &recorder, huge);
+        assert_eq!(code, exit::REFUSED);
+        assert_eq!(lines[0], "size 30000000000 60000000000");
+        assert!(lines[1].starts_with("block low-space "), "{lines:?}");
+        assert_eq!(lines.last().unwrap(), "result refused");
+        assert!(recorder.done.borrow().is_empty());
+    }
+
+    /// Prints some lines, as a package manager does.
+    struct Chatty;
+
+    impl Executor for Chatty {
+        fn run(
+            &self,
+            _action: Action,
+            _kernel: &Kernel,
+            progress: &mut dyn FnMut(&str),
+        ) -> Result<(), String> {
+            progress("Setting up linux-image-7.3.0-16-generic ...");
+            progress("done\nresult ok");
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn passes_on_what_the_package_manager_prints() {
+        let request = request(Mode::Execute, Action::Install, "7.3.0-16-generic");
+        let (code, lines) = run_with_changing_system(&request, &Chatty, vec![facts(&[RUNNING])]);
+        assert_eq!(code, exit::OK);
+        // Each line is a log line, and one that looks like a result stays a log line.
+        assert_eq!(
+            lines,
+            [
+                "log Setting up linux-image-7.3.0-16-generic ...",
+                "log done result ok",
+                "result ok"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_log_is_written_before_the_package_manager_runs() {
+        let started = RefCell::new(false);
+        let record = |_: &str| -> io::Result<()> {
+            *started.borrow_mut() = true;
+            Ok(())
+        };
+        struct Checks<'a>(&'a RefCell<bool>);
+        impl Executor for Checks<'_> {
+            fn run(&self, _: Action, _: &Kernel, _: &mut dyn FnMut(&str)) -> Result<(), String> {
+                assert!(*self.0.borrow(), "the log line was not written yet");
+                Ok(())
+            }
+        }
+        let checks = Checks(&started);
+        let logged = Logged {
+            inner: &checks,
+            record: &record,
+        };
+        let request = request(Mode::Execute, Action::Install, "7.3.0-16-generic");
+        let (code, _) = run_with_changing_system(&request, &logged, vec![facts(&[RUNNING])]);
         assert_eq!(code, exit::OK);
     }
 

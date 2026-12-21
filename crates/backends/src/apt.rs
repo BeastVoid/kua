@@ -2,13 +2,15 @@
 
 use std::collections::HashSet;
 
-use kua_core::{Backend, BackendError, Family, Kernel, KernelVersion};
+use kua_core::{Backend, BackendError, Family, InstallSize, Kernel, KernelVersion};
 
+use crate::apt_plan::{sum_sizes, Plan};
 use crate::{CommandOutput, CommandRunner, SystemRunner};
 
 // Absolute paths, so that `PATH` cannot replace the programs.
 const DPKG_QUERY: &str = "/usr/bin/dpkg-query";
 const APT_CACHE: &str = "/usr/bin/apt-cache";
+pub(crate) const APT_GET: &str = "/usr/bin/apt-get";
 
 const PREFIX: &str = "linux-image-";
 
@@ -98,9 +100,26 @@ impl<R: CommandRunner> Backend for AptBackend<R> {
     fn is_running(&self, kernel: &Kernel, release: &str) -> bool {
         release_of(&kernel.package) == Some(release)
     }
+
+    fn install_size(&self, kernel: &Kernel) -> Result<Option<InstallSize>, BackendError> {
+        // A simulation: nothing is installed, and root is not needed.
+        let args = ["-s", "install", "--no-remove", "--", &kernel.package];
+        let output = checked(APT_GET, self.runner.run(APT_GET, &args)?)?;
+        let plan = Plan::parse(&output);
+        // Nothing to install if apt thinks it is there already.
+        if !plan.install.contains(&kernel.package) {
+            return Ok(None);
+        }
+
+        // The packages with what they need: modules, and drivers built for the kernel.
+        let mut args = vec!["show", "--no-all-versions"];
+        args.extend(plan.install.iter().map(String::as_str));
+        let sizes = checked(APT_CACHE, self.runner.run(APT_CACHE, &args)?)?;
+        Ok(Some(sum_sizes(&sizes)))
+    }
 }
 
-fn checked(program: &str, output: CommandOutput) -> Result<String, BackendError> {
+pub(crate) fn checked(program: &str, output: CommandOutput) -> Result<String, BackendError> {
     if output.success {
         Ok(output.stdout)
     } else {
@@ -112,7 +131,7 @@ fn checked(program: &str, output: CommandOutput) -> Result<String, BackendError>
 }
 
 /// The `uname -r` value of a kernel image package.
-fn release_of(package: &str) -> Option<&str> {
+pub(crate) fn release_of(package: &str) -> Option<&str> {
     let release = package.strip_prefix(PREFIX)?;
     // Ubuntu names mainline and some other builds `linux-image-unsigned-*`.
     let release = release.strip_prefix("unsigned-").unwrap_or(release);
@@ -290,6 +309,44 @@ mod tests {
         ] {
             assert_eq!(backend.flavour(&kernel(package).unwrap()), flavour);
         }
+    }
+
+    #[test]
+    fn asks_how_big_an_installation_is() {
+        let simulation = "Inst linux-modules-7.3.0-11-generic (7.3.0-11.12 Ubuntu [amd64])\n\
+                          Inst linux-image-7.3.0-11-generic (7.3.0-11.12 Ubuntu [amd64])\n";
+        let show = "Package: linux-modules-7.3.0-11-generic\nInstalled-Size: 100\nSize: 2000\n\n\
+                    Package: linux-image-7.3.0-11-generic\nInstalled-Size: 50\nSize: 1000\n";
+        let backend = AptBackend::new(FakeRunner(vec![("-s", ok(simulation)), ("show", ok(show))]));
+        let kernel = kernel("linux-image-7.3.0-11-generic").unwrap();
+        assert_eq!(
+            backend.install_size(&kernel),
+            Ok(Some(InstallSize {
+                download: 3000,
+                installed: 150 * 1024
+            }))
+        );
+    }
+
+    #[test]
+    fn an_installed_kernel_has_nothing_to_install() {
+        // The simulation has nothing to install, so there is no size.
+        let backend = AptBackend::new(FakeRunner(vec![(
+            "-s",
+            ok("0 upgraded, 0 newly installed\n"),
+        )]));
+        let kernel = kernel("linux-image-7.3.0-11-generic").unwrap();
+        assert_eq!(backend.install_size(&kernel), Ok(None));
+    }
+
+    #[test]
+    fn a_failed_simulation_is_an_error() {
+        let backend = AptBackend::new(FakeRunner(vec![("-s", failed("E: Unable to correct"))]));
+        let kernel = kernel("linux-image-7.3.0-11-generic").unwrap();
+        assert!(matches!(
+            backend.install_size(&kernel),
+            Err(BackendError::Command { .. })
+        ));
     }
 
     #[test]

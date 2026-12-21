@@ -2,16 +2,21 @@
 
 A simple app to update or change the Linux kernel, written in Rust.
 
-> **Status: early development.** KUA only shows information about your system for now.
-> It does not install, remove or change anything.
+> **Status: early development.** KUA only works on Debian-based systems (`apt`: Debian,
+> Ubuntu, Linux Mint) for now. The app lists your kernels. The part that installs and removes
+> them is finished and tested, but the screens to use it are not, so the app itself does not
+> change anything yet. Fedora and Arch support is planned for 0.4.
 
 ## Supported systems
 
-| Package manager | Examples |
-|---|---|
-| `apt` | Debian, Ubuntu, Linux Mint |
-| `dnf` | Fedora, RHEL and compatible |
-| `pacman` | Arch and derivatives |
+| Package manager | Examples | Status |
+|---|---|---|
+| `apt` | Debian, Ubuntu, Linux Mint | Works |
+| `dnf` | Fedora, RHEL and compatible | Planned for 0.4 |
+| `pacman` | Arch and derivatives | Planned for 0.4 |
+
+On `dnf` and `pacman` systems KUA shows your system information and says that listing kernels
+is not available yet. It never changes anything on them.
 
 Architectures: x86_64, and x86 where the distro still ships a kernel.
 
@@ -20,8 +25,8 @@ Virtual machines work.
 
 ## Download
 
-Releases start with 0.3.0. Until then, build from source.
-Get the latest version from the [GitHub Releases page](https://github.com/BeastVoid/kua/releases).
+There is no release yet. They start with 0.3.0, so until then, build from source.
+Later, get the latest version from the [GitHub Releases page](https://github.com/BeastVoid/kua/releases).
 Versions below 1.0 are pre-releases.
 
 ```sh
@@ -39,7 +44,10 @@ the language code to `TRANSLATIONS` in `crates/app/src/language.rs`.
 
 ## Build from source
 
-1. Install Rust with [rustup](https://rustup.rs).
+KUA only builds on Linux.
+
+1. Install Rust 1.96 or newer with [rustup](https://rustup.rs). The Rust packages of many
+   distros are older, and cannot build KUA.
 2. Install the build dependencies:
    - `apt`: `sudo apt install build-essential pkg-config libfontconfig1-dev`
    - `dnf`: `sudo dnf install gcc pkgconf-pkg-config fontconfig-devel`
@@ -58,15 +66,22 @@ Run the tests with `cargo test --workspace`.
 ### The helper
 
 Changing kernels needs root. KUA does it through `kua-helper`, which asks for your password with
-`polkit`. It only accepts a fixed set of operations, checks them again with the safety rules and
-logs every change to `/var/log/kua/helper.log`. To install it from your build:
+`polkit`, so `pkexec` must be installed (it is on most desktop systems, but maybe not on a
+minimal one). It only accepts a fixed set of operations, checks them again with the safety rules
+and logs every change to `/var/log/kua/helper.log`. To install it from your build:
 
 ```sh
-sudo contrib/install-helper.sh
+sudo sh contrib/install-helper.sh
 ```
 
 Checking a change does not need root: `kua-helper check remove <package>`.
-To remove it again: `sudo contrib/install-helper.sh --uninstall`.
+To remove it again: `sudo sh contrib/install-helper.sh --uninstall`.
+
+Installing a kernel runs `apt-get install --no-remove`, so it never removes other packages.
+Removing one purges the kernel and the packages that belong only to it (its modules and
+headers). It is simulated first, and refused if `apt` would remove anything else, such as the
+`linux-image-generic` metapackage that depends on the newest kernel. Before an installation, the
+helper asks `apt` for the download and disk sizes and checks the free space with them.
 
 The log can only be read by root. Each change writes a `start` line before it is made, and an
 `end` line with the result after it. If the `start` line cannot be written, the change does not
@@ -76,37 +91,42 @@ change if it is no longer allowed.
 
 ## Testing
 
-KUA is tested on three virtual machines, one for each supported package manager:
+KUA is tested on three virtual machines, one for each package manager it will support:
 
-| Package manager | OS | Desktop |
-|---|---|---|
-| `apt` | Xubuntu 26.10 | Xfce |
-| `dnf` | Fedora 45 Workstation | GNOME |
-| `pacman` | CachyOS (Arch-based) | KDE Plasma |
+| Package manager | OS | Desktop | Tested |
+|---|---|---|---|
+| `apt` | Xubuntu 26.10 | Xfce | Everything, including real kernel installs and removals |
+| `dnf` | Fedora 45 Workstation | GNOME | System detection and the window |
+| `pacman` | CachyOS (Arch-based) | KDE Plasma | System detection and the window |
+
+Fedora and CachyOS get the same tests as Xubuntu once their support is added in 0.4.
 
 ## Roadmap
 
-| Version | Content |
-|---|---|
-| 0.1 | Project setup and system detection |
-| 0.2 | Read-only graphical interface |
-| 0.3 | Install and remove kernels with `apt` |
-| 0.4 | `dnf` and `pacman` support |
-| 0.5 | Default boot entry, driver checks, modules |
-| 0.6 | RC/beta kernels and alternative sources (off by default) |
-| 1.0 | AppImage release |
-| 1.1 | Custom patches (off by default) |
-| 1.2 | Custom sources (off by default) |
+| Version | Content | Status |
+|---|---|---|
+| 0.1 | Project setup and system detection | Done |
+| 0.2 | Read-only graphical interface | Done |
+| 0.3 | Install and remove kernels with `apt` | In progress |
+| 0.4 | `dnf` and `pacman` support | Planned |
+| 0.5 | Default boot entry, driver checks, modules | Planned |
+| 0.6 | RC/beta kernels and alternative sources (off by default) | Planned |
+| 1.0 | AppImage release | Planned |
+| 1.1 | Custom patches (off by default) | Planned |
+| 1.2 | Custom sources (off by default) | Planned |
 
 ## Contributing
 
-Issues and pull requests are welcome. Before a pull request, run:
+Issues and pull requests are welcome. Open pull requests against the `develop` branch. Before a
+pull request, run:
 
 ```sh
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+CI runs the same checks, and also `cargo audit` for known vulnerabilities in the dependencies.
 
 ## License
 

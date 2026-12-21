@@ -12,6 +12,15 @@ pub struct Kernel {
     pub version: KernelVersion,
 }
 
+/// What installing a kernel takes, as the package manager says, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InstallSize {
+    /// To download, without what is already in the cache.
+    pub download: u64,
+    /// More space on disk once it is installed.
+    pub installed: u64,
+}
+
 /// Why a backend could not answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendError {
@@ -49,4 +58,10 @@ pub trait Backend {
 
     /// Whether `kernel` is the one reported by `uname -r` as `release`.
     fn is_running(&self, kernel: &Kernel, release: &str) -> bool;
+
+    /// What installing `kernel` would download and write, asked from the package
+    /// manager without installing anything. `None` if it cannot tell.
+    fn install_size(&self, _kernel: &Kernel) -> Result<Option<InstallSize>, BackendError> {
+        Ok(None)
+    }
 }
