@@ -1,13 +1,18 @@
 mod catalog;
+mod change;
 mod language;
 
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 
-use kua_backends::AptBackend;
-use kua_core::{Family, System, Unsupported};
+use kua_backends::{AptBackend, HelperClient, Outcome};
+use kua_core::protocol::{Action, Message};
+use kua_core::{Family, Problem, System, Unsupported};
 use slint::{ModelRc, VecModel};
 
 use crate::catalog::{Catalog, Row};
+use crate::change::{format_bytes, place, progress_line, Review};
 
 slint::include_modules!();
 
@@ -113,6 +118,142 @@ fn load_kernels(window: &MainWindow, system: &System) {
     });
 }
 
+/// What the user asked to change, until it is confirmed or dropped.
+#[derive(Debug, Clone)]
+struct Pending {
+    action: Action,
+    package: String,
+}
+
+fn notice(problem: &Problem) -> Notice {
+    let kind = match problem {
+        Problem::RunningKernel => ProblemKind::RunningKernel,
+        Problem::NotInstalled => ProblemKind::NotInstalled,
+        Problem::LastKernel => ProblemKind::LastKernel,
+        Problem::AlreadyInstalled => ProblemKind::AlreadyInstalled,
+        Problem::LowSpace { .. } => ProblemKind::LowSpace,
+        Problem::NoFallback => ProblemKind::NoFallback,
+        Problem::OtherFlavour => ProblemKind::OtherFlavour,
+        Problem::SpaceUnknown => ProblemKind::SpaceUnknown,
+    };
+    let (place, free, needed) = match problem {
+        Problem::LowSpace {
+            mount,
+            free,
+            needed,
+        } => (
+            place(*mount).to_string(),
+            format_bytes(*free),
+            format_bytes(*needed),
+        ),
+        _ => Default::default(),
+    };
+    Notice {
+        kind,
+        place: place.into(),
+        free: free.into(),
+        needed: needed.into(),
+    }
+}
+
+/// Shows what the checks found. The reasons to stop come first.
+fn show_review(window: &MainWindow, review: &Review) {
+    let notices: Vec<Notice> = review
+        .blocks
+        .iter()
+        .chain(&review.warnings)
+        .map(notice)
+        .collect();
+    window.set_notices(ModelRc::new(VecModel::from(notices)));
+    let (download, disk) = match review.size {
+        Some((download, installed)) => (format_bytes(download), format_bytes(installed)),
+        None => Default::default(),
+    };
+    window.set_download_size(download.into());
+    window.set_disk_size(disk.into());
+}
+
+/// A sentence for the failure text, as the helper gives it without a point.
+fn sentence(text: &str) -> String {
+    format!("{}.", text.trim().trim_end_matches('.'))
+}
+
+/// Shows how a change ended, or why it could not start.
+fn finish(window: &MainWindow, outcome: Outcome) {
+    let (ending, failure) = match outcome {
+        Outcome::Done => (Ending::Done, String::new()),
+        Outcome::Cancelled => (Ending::Cancelled, String::new()),
+        Outcome::NotAuthorized => (Ending::NotAuthorized, String::new()),
+        Outcome::Busy => (Ending::Busy, String::new()),
+        Outcome::Failed(reason) => (Ending::Failed, sentence(&reason)),
+        // The reasons were shown already, so only the end is left.
+        Outcome::Refused => (Ending::Failed, sentence("The change was refused")),
+    };
+    window.set_ending(ending);
+    window.set_failure(failure.into());
+    window.set_step(Step::Finished);
+}
+
+/// Asks the helper what the checks say, which needs no password.
+fn start_check(window: &MainWindow, pending: Pending, version: String) {
+    window.set_installing(pending.action == Action::Install);
+    window.set_target_version(version.into());
+    window.set_target_package(pending.package.clone().into());
+    show_review(window, &Review::default());
+    window.set_progress_line("".into());
+    window.set_step(Step::Checking);
+
+    let window = window.as_weak();
+    std::thread::spawn(move || {
+        let mut review = Review::default();
+        let outcome =
+            HelperClient::default().check(pending.action, &pending.package, &mut |message| {
+                review.add(message)
+            });
+        let _ = window.upgrade_in_event_loop(move |window| {
+            show_review(&window, &review);
+            match outcome {
+                Outcome::Done => window.set_step(Step::Confirm),
+                Outcome::Refused => window.set_step(Step::Blocked),
+                other => finish(&window, other),
+            }
+        });
+    });
+}
+
+/// Makes the change, as the helper asks for a password and can take minutes.
+fn start_change(window: &MainWindow, pending: Pending) {
+    window.set_progress_line("".into());
+    window.set_step(Step::Running);
+
+    let window = window.as_weak();
+    std::thread::spawn(move || {
+        let mut review = Review::default();
+        let progress = window.clone();
+        let outcome =
+            HelperClient::default().execute(pending.action, &pending.package, &mut |message| {
+                review.add(message);
+                let Message::Log(text) = message else {
+                    return;
+                };
+                if let Some(line) = progress_line(text) {
+                    let line = line.to_string();
+                    let _ = progress.upgrade_in_event_loop(move |window| {
+                        window.set_progress_line(line.into());
+                    });
+                }
+            });
+        let _ = window.upgrade_in_event_loop(move |window| match outcome {
+            // The checks ran again as root and stopped it.
+            Outcome::Refused => {
+                show_review(&window, &review);
+                window.set_step(Step::Blocked);
+            }
+            other => finish(&window, other),
+        });
+    });
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let system = kua_core::detect(Path::new("/"));
     let summary = Summary::new(&system);
@@ -136,6 +277,53 @@ fn main() -> Result<(), slint::PlatformError> {
     window.set_package_manager(summary.package_manager.into());
     window.set_unsupported_reason(reason(summary.unsupported));
     load_kernels(&window, &system);
+
+    let pending: Rc<RefCell<Option<Pending>>> = Rc::default();
+    window.on_request_change({
+        let pending = pending.clone();
+        let window = window.as_weak();
+        move |install, package, version| {
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            let request = Pending {
+                action: if install {
+                    Action::Install
+                } else {
+                    Action::Remove
+                },
+                package: package.to_string(),
+            };
+            *pending.borrow_mut() = Some(request.clone());
+            start_check(&window, request, version.to_string());
+        }
+    });
+    window.on_confirm_change({
+        let pending = pending.clone();
+        let window = window.as_weak();
+        move || {
+            let (Some(window), Some(request)) = (window.upgrade(), pending.borrow_mut().take())
+            else {
+                return;
+            };
+            start_change(&window, request);
+        }
+    });
+    window.on_close_dialog({
+        let window = window.as_weak();
+        move || {
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            *pending.borrow_mut() = None;
+            // The lists are old after a change, or after one that failed halfway.
+            let reload = window.get_step() == Step::Finished;
+            window.set_step(Step::Idle);
+            if reload {
+                load_kernels(&window, &system);
+            }
+        }
+    });
     window.run()
 }
 

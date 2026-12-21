@@ -82,3 +82,105 @@ msgstr "En uso"
 
 msgid "Older"
 msgstr "Anterior"
+
+msgid "Install"
+msgstr "Instalar"
+
+msgid "Remove"
+msgstr "Eliminar"
+
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgid "Close"
+msgstr "Cerrar"
+
+msgid "Checking..."
+msgstr "Comprobando..."
+
+msgid "Asking the system if the change is safe."
+msgstr "Preguntando al sistema si el cambio es seguro."
+
+msgid "Install this kernel?"
+msgstr "¿Instalar este kernel?"
+
+msgid "Remove this kernel?"
+msgstr "¿Eliminar este kernel?"
+
+msgid "This change is blocked"
+msgstr "Este cambio está bloqueado"
+
+msgid "Installing..."
+msgstr "Instalando..."
+
+msgid "Removing..."
+msgstr "Eliminando..."
+
+msgid "Kernel installed"
+msgstr "Kernel instalado"
+
+msgid "Kernel removed"
+msgstr "Kernel eliminado"
+
+msgid "Cancelled"
+msgstr "Cancelado"
+
+msgid "Not allowed"
+msgstr "No permitido"
+
+msgid "Busy"
+msgstr "Ocupado"
+
+msgid "The change failed"
+msgstr "El cambio falló"
+
+msgid "{} to download, {} of disk space."
+msgstr "{} por descargar, {} de espacio en disco."
+
+msgid "You will be asked for your password."
+msgstr "Se te pedirá la contraseña."
+
+msgid "Do not turn off the computer."
+msgstr "No apagues el equipo."
+
+msgid "Restart the computer to use the new kernel."
+msgstr "Reinicia el equipo para usar el kernel nuevo."
+
+msgid "The kernel was removed."
+msgstr "Se eliminó el kernel."
+
+msgid "The password window was closed. Nothing was changed."
+msgstr "Se cerró la ventana de la contraseña. No se cambió nada."
+
+msgid "You are not allowed to change the system, or the password was wrong."
+msgstr "No tienes permiso para cambiar el sistema, o la contraseña era incorrecta."
+
+msgid "Another change is running. Try again when it ends."
+msgstr "Hay otro cambio en curso. Inténtalo de nuevo cuando termine."
+
+msgid "{} See /var/log/kua/helper.log for details."
+msgstr "{} Mira /var/log/kua/helper.log para más detalles."
+
+msgid "The running kernel cannot be removed."
+msgstr "No se puede eliminar el kernel en uso."
+
+msgid "This kernel is not installed."
+msgstr "Este kernel no está instalado."
+
+msgid "This would remove the last installed kernel."
+msgstr "Esto eliminaría el último kernel instalado."
+
+msgid "This version is already installed."
+msgstr "Esta versión ya está instalada."
+
+msgid "{} has {} free, but {} are needed."
+msgstr "{} tiene {} libres, pero se necesitan {}."
+
+msgid "Only one kernel would be left, so there would be no fallback if it fails to start."
+msgstr "Solo quedaría un kernel, así que no habría alternativa si no arranca."
+
+msgid "This kernel is of another flavour than the running one."
+msgstr "Este kernel es de otra variante que el que está en uso."
+
+msgid "The free space could not be checked."
+msgstr "No se pudo comprobar el espacio libre."
