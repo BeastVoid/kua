@@ -1,4 +1,4 @@
-import { CheckBox, ListView, Palette, VerticalBox } from "std-widgets.slint";
+import { Button, CheckBox, ListView, Palette, ProgressIndicator, VerticalBox } from "std-widgets.slint";
 
 export struct KernelRow {
     version: string,
@@ -11,6 +11,32 @@ export struct KernelRow {
 export enum UnsupportedReason { none, wsl, container, immutable, architecture, distro }
 
 export enum ListState { ready, loading, unavailable, failed }
+
+// Where a kernel change is, from the first question to the end.
+export enum Step { idle, checking, confirm, blocked, running, finished }
+
+// How a change ended.
+export enum Ending { done, cancelled, not-authorized, busy, failed }
+
+// Reasons to stop or to be careful, as the safety checks give them.
+export enum ProblemKind {
+    running-kernel,
+    not-installed,
+    last-kernel,
+    already-installed,
+    low-space,
+    no-fallback,
+    other-flavour,
+    space-unknown,
+}
+
+export struct Notice {
+    kind: ProblemKind,
+    // Only for low space: where, and how much is free and needed.
+    place: string,
+    free: string,
+    needed: string,
+}
 
 component InfoRow inherits HorizontalLayout {
     in property <string> label;
@@ -53,6 +79,9 @@ component Badge inherits Rectangle {
 
 component KernelList inherits ListView {
     in property <[KernelRow]> rows;
+    // What the button of each row does. The running kernel has none.
+    in property <string> action-text;
+    callback chosen(KernelRow);
 
     for row in root.rows: HorizontalLayout {
         padding: 6px;
@@ -91,6 +120,95 @@ component KernelList inherits ListView {
                 }
             }
         }
+
+        VerticalLayout {
+            alignment: center;
+
+            if !row.running: Button {
+                text: root.action-text;
+                accessible-description: row.version;
+                clicked => {
+                    root.chosen(row);
+                }
+            }
+        }
+    }
+}
+
+// A message over the whole window, which blocks everything under it.
+component Dialog inherits Rectangle {
+    in property <string> title;
+
+    background: #000000a0;
+
+    TouchArea { }
+
+    VerticalLayout {
+        alignment: center;
+
+        HorizontalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: min(root.width - 40px, 460px);
+                background: Palette.background;
+                border-width: 1px;
+                border-color: Palette.foreground.with-alpha(0.3);
+                border-radius: 8px;
+
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+
+                    Text {
+                        text: root.title;
+                        font-size: 16px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                        color: Palette.foreground;
+                    }
+
+                    @children
+                }
+            }
+        }
+    }
+}
+
+component NoticeList inherits VerticalLayout {
+    in property <[Notice]> notices;
+
+    spacing: 4px;
+
+    pure function describe(notice: Notice) -> string {
+        if (notice.kind == ProblemKind.running-kernel) {
+            return @tr("The running kernel cannot be removed.");
+        }
+        if (notice.kind == ProblemKind.not-installed) {
+            return @tr("This kernel is not installed.");
+        }
+        if (notice.kind == ProblemKind.last-kernel) {
+            return @tr("This would remove the last installed kernel.");
+        }
+        if (notice.kind == ProblemKind.already-installed) {
+            return @tr("This version is already installed.");
+        }
+        if (notice.kind == ProblemKind.low-space) {
+            return @tr("{} has {} free, but {} are needed.", notice.place, notice.free, notice.needed);
+        }
+        if (notice.kind == ProblemKind.no-fallback) {
+            return @tr("Only one kernel would be left, so there would be no fallback if it fails to start.");
+        }
+        if (notice.kind == ProblemKind.other-flavour) {
+            return @tr("This kernel is of another flavour than the running one.");
+        }
+        return @tr("The free space could not be checked.");
+    }
+
+    for notice in root.notices: Text {
+        text: "- " + root.describe(notice);
+        wrap: word-wrap;
+        color: Palette.foreground;
     }
 }
 
@@ -204,6 +322,21 @@ export component MainWindow inherits Window {
     in property <[KernelRow]> installed;
     in property <[KernelRow]> available;
     in property <[KernelRow]> all-available;
+    // The kernel change in progress, which is set by the app.
+    in property <Step> step;
+    in property <bool> installing;
+    in property <string> target-version;
+    in property <string> target-package;
+    in property <[Notice]> notices;
+    // Empty when the size is not known.
+    in property <string> download-size;
+    in property <string> disk-size;
+    in property <string> progress-line;
+    in property <Ending> ending;
+    in property <string> failure;
+    callback request-change(bool, string, string);
+    callback confirm-change();
+    callback close-dialog();
     // Kept here, so that switching tabs does not reset them.
     private property <int> current-tab;
     private property <bool> show-all;
@@ -298,6 +431,10 @@ export component MainWindow inherits Window {
 
             if root.current-tab == 0: KernelList {
                 rows: root.installed;
+                action-text: @tr("Remove");
+                chosen(row) => {
+                    root.request-change(false, row.package, row.version);
+                }
             }
 
             if root.current-tab == 1: VerticalLayout {
@@ -317,6 +454,126 @@ export component MainWindow inherits Window {
 
                 if self.rows.length > 0: KernelList {
                     rows: parent.rows;
+                    action-text: @tr("Install");
+                    chosen(row) => {
+                        root.request-change(true, row.package, row.version);
+                    }
+                }
+            }
+        }
+    }
+
+    if root.step != Step.idle: Dialog {
+        width: parent.width;
+        height: parent.height;
+        title:
+            root.step == Step.checking ? @tr("Checking...")
+            : root.step == Step.confirm ? (root.installing ? @tr("Install this kernel?") : @tr("Remove this kernel?"))
+            : root.step == Step.blocked ? @tr("This change is blocked")
+            : root.step == Step.running ? (root.installing ? @tr("Installing...") : @tr("Removing..."))
+            : root.ending == Ending.done ? (root.installing ? @tr("Kernel installed") : @tr("Kernel removed"))
+            : root.ending == Ending.cancelled ? @tr("Cancelled")
+            : root.ending == Ending.not-authorized ? @tr("Not allowed")
+            : root.ending == Ending.busy ? @tr("Busy")
+            : @tr("The change failed");
+
+        if root.step != Step.checking: VerticalLayout {
+            spacing: 2px;
+
+            Text {
+                text: root.target-version;
+                wrap: word-wrap;
+                color: Palette.foreground;
+            }
+
+            Text {
+                text: root.target-package;
+                font-size: 11px;
+                opacity: 60%;
+                wrap: word-wrap;
+                color: Palette.foreground;
+            }
+        }
+
+        if root.step == Step.checking: Text {
+            text: @tr("Asking the system if the change is safe.");
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+
+        if (root.step == Step.confirm || root.step == Step.blocked) && root.notices.length > 0: NoticeList {
+            notices: root.notices;
+        }
+
+        if root.step == Step.confirm && root.download-size != "": Text {
+            text: @tr("{} to download, {} of disk space.", root.download-size, root.disk-size);
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+
+        if root.step == Step.confirm: Text {
+            text: @tr("You will be asked for your password.");
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+
+        if root.step == Step.running: VerticalLayout {
+            spacing: 8px;
+
+            ProgressIndicator {
+                indeterminate: true;
+            }
+
+            Text {
+                text: root.progress-line;
+                font-size: 11px;
+                opacity: 70%;
+                overflow: elide;
+                color: Palette.foreground;
+            }
+
+            Text {
+                text: @tr("Do not turn off the computer.");
+                wrap: word-wrap;
+                color: Palette.foreground;
+            }
+        }
+
+        if root.step == Step.finished: Text {
+            text:
+                root.ending == Ending.done ? (root.installing ? @tr("Restart the computer to use the new kernel.") : @tr("The kernel was removed."))
+                : root.ending == Ending.cancelled ? @tr("The password window was closed. Nothing was changed.")
+                : root.ending == Ending.not-authorized ? @tr("You are not allowed to change the system, or the password was wrong.")
+                : root.ending == Ending.busy ? @tr("Another change is running. Try again when it ends.")
+                : @tr("{} See /var/log/kua/helper.log for details.", root.failure);
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+
+        if root.step == Step.confirm || root.step == Step.blocked || root.step == Step.finished: HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+
+            if root.step == Step.confirm: Button {
+                text: @tr("Cancel");
+                clicked => {
+                    root.close-dialog();
+                }
+            }
+
+            if root.step == Step.confirm: Button {
+                text: root.installing ? @tr("Install") : @tr("Remove");
+                primary: true;
+                clicked => {
+                    root.confirm-change();
+                }
+            }
+
+            if root.step != Step.confirm: Button {
+                text: @tr("Close");
+                primary: true;
+                clicked => {
+                    root.close-dialog();
                 }
             }
         }
