@@ -3,6 +3,7 @@ name = "kua-core"
 description = "System detection and safety checks for KUA"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

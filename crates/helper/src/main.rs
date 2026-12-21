@@ -7,6 +7,7 @@
 //! Usage: `kua-helper [check] <install|remove> <package>`.
 //! `check` only reports what the safety checks say, and needs no root.
 
+mod apt_executor;
 mod journal;
 mod lock;
 mod request;
@@ -20,10 +21,11 @@ use kua_backends::{gather_facts, AptBackend, SystemRunner};
 use kua_core::protocol::{exit, Message};
 use kua_core::{Family, Unsupported};
 
+use crate::apt_executor::AptExecutor;
 use crate::journal::Journal;
 use crate::lock::{Lock, LockError};
 use crate::request::{arguments, Mode, Request, USAGE};
-use crate::service::{handle, Logged, NotImplemented, Services};
+use crate::service::{handle, Logged, Services};
 
 const LOG_FILE: &str = "/var/log/kua/helper.log";
 const LOCK_FILE: &str = "/run/kua-helper.lock";
@@ -41,7 +43,10 @@ fn clean_environment() {
     }
     std::env::set_var("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
     std::env::set_var("LC_ALL", "C");
+    // Nothing may ask a question, or open a pager, as nobody can answer.
     std::env::set_var("DEBIAN_FRONTEND", "noninteractive");
+    std::env::set_var("APT_LISTCHANGES_FRONTEND", "none");
+    std::env::set_var("NEEDRESTART_SUSPEND", "1");
 }
 
 fn now() -> u64 {
@@ -88,8 +93,9 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
     let journal = Journal::new(Path::new(LOG_FILE), invoker);
     let record = |text: &str| journal.record(now(), text);
     // A change is only made after its first log line is written.
+    let apt = AptExecutor::new();
     let executor = Logged {
-        inner: &NotImplemented,
+        inner: &apt,
         record: &record,
     };
     let services = Services {

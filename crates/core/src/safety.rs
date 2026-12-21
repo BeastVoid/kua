@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use crate::{Backend, Kernel};
+use crate::{Backend, InstallSize, Kernel};
 
 const MIB: u64 = 1024 * 1024;
 
@@ -19,6 +19,9 @@ pub const USR_SPACE: u64 = 768 * MIB;
 pub const VAR_SPACE: u64 = 768 * MIB;
 /// What `/usr` and `/var` need together, as when they are on the root filesystem.
 pub const ROOT_SPACE: u64 = USR_SPACE + VAR_SPACE;
+/// Free space needed in `/var`, besides the download, for the temporary files of the
+/// initramfs and of the DKMS drivers. Used when the package manager gives the sizes.
+pub const TEMP_SPACE: u64 = 256 * MIB;
 
 /// The places a kernel change writes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +84,36 @@ pub struct Facts {
     pub disk: Option<DiskSpace>,
     /// Used to estimate the size of a new kernel.
     pub boot_files: Vec<BootFile>,
+    /// What the package manager says the kernel to install takes. Without it, fixed
+    /// amounts are needed.
+    pub install_size: Option<InstallSize>,
+}
+
+/// What an installation needs on each area.
+struct Needs {
+    boot: u64,
+    usr: u64,
+    var: u64,
+}
+
+impl Needs {
+    fn of(facts: &Facts) -> Self {
+        let boot = boot_estimate(&facts.boot_files, &facts.running_release);
+        match facts.install_size {
+            // A quarter is added to what the package manager says, as the sizes are
+            // rounded, and the system can write a little more while it installs.
+            Some(size) => Self {
+                boot,
+                usr: size.installed + size.installed / 4,
+                var: size.download + size.download / 4 + TEMP_SPACE,
+            },
+            None => Self {
+                boot,
+                usr: USR_SPACE,
+                var: VAR_SPACE,
+            },
+        }
+    }
 }
 
 /// Estimates the space a new kernel needs in `/boot` from the running one.
@@ -230,8 +263,7 @@ fn check_install(backend: &dyn Backend, facts: &Facts, kernel: &Kernel, report: 
         report.blocks.push(Problem::AlreadyInstalled);
         return;
     }
-    let boot_needed = boot_estimate(&facts.boot_files, &facts.running_release);
-    check_space(facts.disk.as_ref(), boot_needed, report);
+    check_space(facts.disk.as_ref(), &Needs::of(facts), report);
 
     let running = facts
         .installed
@@ -273,7 +305,7 @@ impl Filesystem<'_> {
 }
 
 /// Checks every filesystem once, with the sum of what the areas on it need.
-fn check_space(disk: Option<&DiskSpace>, boot_needed: u64, report: &mut Report) {
+fn check_space(disk: Option<&DiskSpace>, needs: &Needs, report: &mut Report) {
     let Some(disk) = disk else {
         report.warnings.push(Problem::SpaceUnknown);
         return;
@@ -282,9 +314,9 @@ fn check_space(disk: Option<&DiskSpace>, boot_needed: u64, report: &mut Report) 
     let mut filesystems: Vec<Filesystem> = Vec::new();
     for space in &disk.areas {
         let needed = match space.area {
-            Area::Boot => boot_needed,
-            Area::Usr => USR_SPACE,
-            Area::Var => VAR_SPACE,
+            Area::Boot => needs.boot,
+            Area::Usr => needs.usr,
+            Area::Var => needs.var,
             Area::Root => 0,
         };
         match filesystems
@@ -357,6 +389,7 @@ mod tests {
             installed: installed.iter().map(|r| kernel(r)).collect(),
             disk: Some(layout(2048 * MIB, 20_000 * MIB)),
             boot_files: Vec::new(),
+            install_size: None,
         }
     }
 
@@ -554,6 +587,50 @@ mod tests {
 
         facts.disk = Some(DiskSpace::single(BOOT_SPACE + ROOT_SPACE));
         assert!(run(&facts, Operation::Install(&NEW_KERNEL)).is_allowed());
+    }
+
+    /// The sizes `apt-get -s` gave for an Ubuntu kernel on the test machine.
+    const UBUNTU_SIZE: InstallSize = InstallSize {
+        download: 190 * 1_000_000,
+        installed: 308 * 1_000_000,
+    };
+
+    #[test]
+    fn uses_the_sizes_of_the_package_manager() {
+        let mut facts = facts(&[RUNNING]);
+        facts.install_size = Some(UBUNTU_SIZE);
+        let install = Operation::Install(&NEW_KERNEL);
+
+        // `/usr` needs the installed size and a quarter. `/var` needs the download and a
+        // quarter, and the room for temporary files.
+        let usr = UBUNTU_SIZE.installed + UBUNTU_SIZE.installed / 4;
+        let var = UBUNTU_SIZE.download + UBUNTU_SIZE.download / 4 + TEMP_SPACE;
+        assert!(
+            usr < USR_SPACE && var < VAR_SPACE,
+            "smaller than the fixed amounts"
+        );
+
+        // On one filesystem with `/boot`, everything is added.
+        let boot = BOOT_SPACE;
+        facts.disk = Some(DiskSpace::single(boot + usr + var - 1));
+        let report = run(&facts, install);
+        assert_eq!(low_space(&report), [(Mount::BootAndRoot, boot + usr + var)]);
+
+        facts.disk = Some(DiskSpace::single(boot + usr + var));
+        assert!(run(&facts, install).is_allowed());
+    }
+
+    #[test]
+    fn a_big_kernel_needs_more_than_the_fixed_amounts() {
+        let mut facts = facts(&[RUNNING]);
+        facts.install_size = Some(InstallSize {
+            download: 2_000_000_000,
+            installed: 3_000_000_000,
+        });
+        // Plenty for the fixed amounts, not for these sizes.
+        facts.disk = Some(DiskSpace::single(BOOT_SPACE + ROOT_SPACE + 100 * MIB));
+        let report = run(&facts, Operation::Install(&NEW_KERNEL));
+        assert!(!report.is_allowed());
     }
 
     #[test]

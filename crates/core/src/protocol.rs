@@ -59,6 +59,11 @@ pub enum Message {
     Block(Problem),
     /// The change needs care for this reason.
     Warn(Problem),
+    /// What an installation downloads and writes to disk, in bytes, as the package
+    /// manager says. Sent before the checks, for the app to show.
+    Size { download: u64, installed: u64 },
+    /// A line of what the package manager printed while it made the change.
+    Log(String),
     /// The check passed, or the change was made.
     Done,
     /// The safety checks blocked the change.
@@ -67,15 +72,27 @@ pub enum Message {
     Failed(String),
 }
 
+/// `text` as one line: a line break would let the text look like another message.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 impl fmt::Display for Message {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Block(problem) => write!(f, "block {}", code(problem)),
             Self::Warn(problem) => write!(f, "warn {}", code(problem)),
+            Self::Size {
+                download,
+                installed,
+            } => write!(f, "size {download} {installed}"),
+            Self::Log(line) => write!(f, "log {}", one_line(line)),
             Self::Done => f.write_str("result ok"),
             Self::Refused => f.write_str("result refused"),
             // One line only, so that the output stays easy to read.
-            Self::Failed(reason) => write!(f, "result failed {}", reason.replace('\n', " ")),
+            Self::Failed(reason) => write!(f, "result failed {}", one_line(reason)),
         }
     }
 }
@@ -94,7 +111,26 @@ impl FromStr for Message {
         if let Some(reason) = line.strip_prefix("result failed ") {
             return Ok(Self::Failed(reason.to_string()));
         }
+        if let Some(rest) = line.strip_prefix("size ") {
+            let mut numbers = rest.split(' ').map(|word| word.parse::<u64>().ok());
+            return match (
+                numbers.next().flatten(),
+                numbers.next().flatten(),
+                numbers.next(),
+            ) {
+                (Some(download), Some(installed), None) => Ok(Self::Size {
+                    download,
+                    installed,
+                }),
+                _ => Err(()),
+            };
+        }
+        // Trailing spaces were removed above, so an empty line is `log`.
+        if let Some(text) = line.strip_prefix("log ") {
+            return Ok(Self::Log(text.to_string()));
+        }
         match line {
+            "log" => Ok(Self::Log(String::new())),
             "result ok" => Ok(Self::Done),
             "result refused" => Ok(Self::Refused),
             _ => Err(()),
@@ -174,6 +210,12 @@ mod tests {
                 needed: 456,
             }),
             Message::Warn(Problem::NoFallback),
+            Message::Size {
+                download: 190_000_000,
+                installed: 308_000_000,
+            },
+            Message::Log("Setting up linux-image-7.3.0-11-generic (7.3.0-11.11) ...".to_string()),
+            Message::Log(String::new()),
             Message::Done,
             Message::Refused,
             Message::Failed("apt-get failed: exit status 100".to_string()),
@@ -181,6 +223,22 @@ mod tests {
         for message in messages {
             assert_eq!(message.to_string().parse(), Ok(message));
         }
+    }
+
+    #[test]
+    fn what_the_package_manager_prints_cannot_pass_for_a_message() {
+        // A package script that prints what looks like a result is only a log line.
+        let message = Message::Log("done\nresult ok\r\nblock running-kernel".to_string());
+        let line = message.to_string();
+        assert_eq!(line.lines().count(), 1);
+        assert_eq!(
+            line.parse(),
+            Ok(Message::Log(
+                "done result ok  block running-kernel".to_string()
+            ))
+        );
+        let tab = Message::Log("a\tb\u{1b}[0m".to_string()).to_string();
+        assert!(tab.chars().all(|c| !c.is_control()));
     }
 
     #[test]
@@ -221,6 +279,12 @@ mod tests {
             "block low-space sideways 1 2",
             "block running-kernel extra",
             "result maybe",
+            "size",
+            "size 1",
+            "size 1 x",
+            "size 1 2 3",
+            "size -1 2",
+            "logs",
         ] {
             assert_eq!(line.parse::<Message>(), Err(()), "{line:?}");
         }

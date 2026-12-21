@@ -30,6 +30,7 @@ fn main() -> Result<(), BackendError> {
         installed: backend.installed()?,
         disk: disk_space(&SystemRunner::default()).ok(),
         boot_files: boot_files(Path::new("/boot")),
+        install_size: None,
     };
     match &facts.disk {
         Some(disk) => {

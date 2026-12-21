@@ -3,7 +3,7 @@
 use std::io::{ErrorKind, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,7 +28,28 @@ pub struct CommandOutput {
 
 pub trait CommandRunner {
     fn run(&self, program: &str, args: &[&str]) -> Result<CommandOutput, BackendError>;
+
+    /// Runs a command that takes long, such as an installation, and hands each line it
+    /// prints to `on_line` as soon as it is printed. Returns whether it succeeded.
+    ///
+    /// By default the lines come after the command ended, which is enough for tests.
+    fn run_streaming(
+        &self,
+        program: &str,
+        args: &[&str],
+        on_line: &mut dyn FnMut(&str),
+    ) -> Result<bool, BackendError> {
+        let output = self.run(program, args)?;
+        for line in output.stdout.lines().chain(output.stderr.lines()) {
+            on_line(line);
+        }
+        Ok(output.success)
+    }
 }
+
+/// A line longer than this is passed on in pieces, so that output without line breaks
+/// cannot fill the memory.
+const MAX_LINE: usize = 16 * 1024;
 
 /// Runs commands on the real system.
 ///
@@ -139,6 +160,105 @@ impl CommandRunner for SystemRunner {
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
         })
     }
+
+    /// The timeout counts for the whole command, so it should be long for installations.
+    /// What the command prints is passed on, not kept, so there is no limit on it.
+    fn run_streaming(
+        &self,
+        program: &str,
+        args: &[&str],
+        on_line: &mut dyn FnMut(&str),
+    ) -> Result<bool, BackendError> {
+        let fail = |message: String| BackendError::Command {
+            program: program.to_string(),
+            message,
+        };
+        let timed_out = || fail(format!("timed out after {}", describe(self.timeout)));
+
+        let mut child = Command::new(program)
+            .args(args)
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| fail(error.to_string()))?;
+        let deadline = Instant::now() + self.timeout;
+        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+            stop(&mut child);
+            return Err(fail("could not read the output".to_string()));
+        };
+
+        // Both outputs end up in one channel, which closes when both pipes are closed.
+        let (sender, lines) = mpsc::channel();
+        read_lines_in_background(stdout, sender.clone());
+        read_lines_in_background(stderr, sender);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match lines.recv_timeout(remaining) {
+                Ok(line) => on_line(&line),
+                Err(RecvTimeoutError::Timeout) => {
+                    stop(&mut child);
+                    return Err(timed_out());
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+
+        // The outputs are closed, so the command is ending.
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok(status.success()),
+                Ok(None) => {}
+                Err(error) => {
+                    stop(&mut child);
+                    return Err(fail(error.to_string()));
+                }
+            }
+            if Instant::now() >= deadline {
+                stop(&mut child);
+                return Err(timed_out());
+            }
+            thread::sleep(POLL);
+        }
+    }
+}
+
+/// Reads `pipe` on its own thread and sends each line. A carriage return also ends a
+/// line, as progress bars use it to draw over themselves.
+fn read_lines_in_background(mut pipe: impl Read + Send + 'static, sender: Sender<String>) {
+    thread::spawn(move || {
+        let send = |line: &mut Vec<u8>| {
+            let text = String::from_utf8_lossy(line).into_owned();
+            line.clear();
+            // The receiver is gone if the command was stopped.
+            sender.send(text).is_ok()
+        };
+        let mut line = Vec::new();
+        let mut chunk = [0_u8; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(count) => {
+                    for &byte in &chunk[..count] {
+                        let ends = byte == b'\n' || byte == b'\r';
+                        if !ends {
+                            line.push(byte);
+                        }
+                        if (ends && !line.is_empty() || line.len() >= MAX_LINE) && !send(&mut line)
+                        {
+                            return;
+                        }
+                    }
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        if !line.is_empty() {
+            send(&mut line);
+        }
+    });
 }
 
 /// Kills the command and collects its exit status, so that no zombie is left.
@@ -347,6 +467,86 @@ mod tests {
             let output = shell(&SystemRunner::default(), script).unwrap();
             assert!(output.success);
             assert_eq!(output.stdout.len(), 1_000_000);
+        }
+
+        /// The lines the command printed, and whether it succeeded.
+        fn stream(
+            runner: &SystemRunner,
+            script: &str,
+        ) -> (Result<bool, BackendError>, Vec<(f64, String)>) {
+            let start = Instant::now();
+            let mut lines = Vec::new();
+            let result = runner.run_streaming("/bin/sh", &["-c", script], &mut |line| {
+                lines.push((seconds_since(start), line.to_string()));
+            });
+            (result, lines)
+        }
+
+        fn texts(lines: &[(f64, String)]) -> Vec<&str> {
+            lines.iter().map(|(_, text)| text.as_str()).collect()
+        }
+
+        #[test]
+        fn streams_the_lines_while_the_command_runs() {
+            let (result, lines) =
+                stream(&SystemRunner::default(), "echo first; sleep 1; echo second");
+            assert_eq!(result, Ok(true));
+            assert_eq!(texts(&lines), ["first", "second"]);
+            // The first line arrived long before the command ended.
+            assert!(lines[1].0 - lines[0].0 > 0.5, "{lines:?}");
+        }
+
+        #[test]
+        fn streams_the_error_output_and_the_exit_status() {
+            let (result, lines) =
+                stream(&SystemRunner::default(), "echo out; echo err >&2; exit 3");
+            assert_eq!(result, Ok(false));
+            let mut texts = texts(&lines);
+            texts.sort();
+            assert_eq!(texts, ["err", "out"]);
+        }
+
+        #[test]
+        fn a_progress_bar_is_one_line_for_each_step() {
+            let script = "printf 'Progress: [ 10%%]\\rProgress: [ 50%%]\\rProgress: [100%%]\\n'";
+            let (_, lines) = stream(&SystemRunner::default(), script);
+            assert_eq!(
+                texts(&lines),
+                ["Progress: [ 10%]", "Progress: [ 50%]", "Progress: [100%]"]
+            );
+        }
+
+        #[test]
+        fn passes_on_output_without_line_breaks_in_pieces() {
+            let script = "head -c 40000 /dev/zero | tr '\\0' a";
+            let (result, lines) = stream(&SystemRunner::default(), script);
+            assert_eq!(result, Ok(true));
+            assert!(lines.iter().all(|(_, text)| text.len() <= MAX_LINE));
+            assert_eq!(
+                lines.iter().map(|(_, text)| text.len()).sum::<usize>(),
+                40_000
+            );
+        }
+
+        #[test]
+        fn a_streamed_command_that_takes_too_long_is_stopped() {
+            let runner = SystemRunner::default().with_timeout(Duration::from_millis(300));
+            let start = Instant::now();
+            let (result, lines) = stream(&runner, "echo started; sleep 30");
+            assert_eq!(
+                error_message(result.map(|_| CommandOutput::default())),
+                "timed out after 300ms"
+            );
+            // What it printed before is not lost.
+            assert_eq!(texts(&lines), ["started"]);
+            assert!(seconds_since(start) < 10.0);
+        }
+
+        #[test]
+        fn a_missing_program_cannot_be_streamed() {
+            let result =
+                SystemRunner::default().run_streaming("/nonexistent/kua", &[], &mut |_| {});
+            assert!(result.is_err());
         }
 
         #[test]
