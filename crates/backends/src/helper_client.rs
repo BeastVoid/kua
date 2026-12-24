@@ -136,7 +136,6 @@ fn run(mut command: Command, on_message: &mut dyn FnMut(&Message)) -> Outcome {
 #[cfg(all(test, unix))]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     use kua_core::{Mount, Problem};
 
@@ -156,8 +155,19 @@ mod tests {
 
         fn program(&self, name: &str, script: &str) -> PathBuf {
             let path = self.0.join(name);
-            fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            // Another process writes the file. If this one did, a test that starts a program
+            // at the same moment could keep it open, and running it fails: "Text file busy".
+            let written = Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    r##"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""##,
+                ])
+                .arg("sh")
+                .arg(&path)
+                .arg(script)
+                .status()
+                .unwrap();
+            assert!(written.success());
             path
         }
     }
