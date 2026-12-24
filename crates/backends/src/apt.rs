@@ -175,9 +175,14 @@ fn in_repositories(policy: &str) -> Vec<&str> {
     names
 }
 
+/// Newest first, with one entry for each release: the signed package if there are both.
 fn newest_first(kernels: impl Iterator<Item = Kernel>) -> Vec<Kernel> {
     let mut kernels: Vec<Kernel> = kernels.collect();
+    // The sort is stable, and `false` (signed) comes before `true`.
+    kernels.sort_by_key(|k| is_unsigned(&k.package));
     kernels.sort_by(|a, b| b.version.cmp(&a.version));
+    let mut seen = HashSet::new();
+    kernels.retain(|k| seen.insert(release_of(&k.package).unwrap_or_default().to_string()));
     kernels
 }
 
@@ -227,6 +232,27 @@ mod tests {
             [
                 "linux-image-7.3.0-15-generic",
                 "linux-image-7.3.0-9-generic"
+            ]
+        );
+    }
+
+    #[test]
+    fn lists_a_kernel_once_when_both_builds_are_installed() {
+        let dpkg = "linux-image-unsigned-7.3.0-15-generic\tinstalled\n\
+                    linux-image-7.3.0-15-generic\tinstalled\n\
+                    linux-image-7.3.0-15-aws\tinstalled\n\
+                    linux-image-6.12.9-amd64-unsigned\tinstalled\n";
+        let backend = AptBackend::new(FakeRunner(vec![("-W", ok(dpkg))]));
+        let found = backend.installed().unwrap();
+        let mut found = packages(&found);
+        found.sort();
+        // Another flavour of the same version is another kernel.
+        assert_eq!(
+            found,
+            [
+                "linux-image-6.12.9-amd64-unsigned",
+                "linux-image-7.3.0-15-aws",
+                "linux-image-7.3.0-15-generic"
             ]
         );
     }

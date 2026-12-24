@@ -59,7 +59,9 @@ cargo build --release
 ./target/release/kua
 ```
 
-Use `./target/release/kua --info` to print the system information without opening a window.
+Use `./target/release/kua --info` to print the system information without opening a window, and
+`./target/release/kua --version` to print the version. Run KUA as a normal user, not as root: it
+asks for your password only when a change needs it.
 
 Run the tests with `cargo test --workspace`.
 

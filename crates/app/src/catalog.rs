@@ -25,8 +25,17 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    pub fn load(backend: &dyn Backend, release: &str) -> Result<Self, BackendError> {
-        let installed = backend.installed()?;
+    pub fn load(backend: &(dyn Backend + Sync), release: &str) -> Result<Self, BackendError> {
+        // Both ask the package manager, which is slow, so they run together.
+        let (installed, available) = std::thread::scope(|scope| {
+            let available = scope.spawn(|| backend.available());
+            let installed = backend.installed();
+            let available = available
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (installed, available)
+        });
+        let installed = installed?;
         let installed_versions: HashSet<String> =
             installed.iter().map(|k| k.version.to_string()).collect();
         // Unknown for custom kernels, which then see every flavour.
@@ -43,8 +52,7 @@ impl Catalog {
             version: kernel.version.to_string(),
         };
         // Release candidates are opt-in, which is not available yet.
-        let offered: Vec<Kernel> = backend
-            .available()?
+        let offered: Vec<Kernel> = available?
             .into_iter()
             .filter(|k| !k.version.is_release_candidate())
             // By version, as the installed package can be the unsigned one.

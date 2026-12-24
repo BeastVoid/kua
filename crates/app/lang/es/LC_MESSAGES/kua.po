@@ -59,8 +59,20 @@ msgstr "Cargando kernels..."
 msgid "Listing kernels with {} is not available yet."
 msgstr "Todavía no se pueden listar kernels con {}."
 
-msgid "Could not list the kernels. {}"
-msgstr "No se pudieron listar los kernels. {}"
+msgid "Could not list the kernels. Check that {} works."
+msgstr "No se pudieron listar los kernels. Comprueba que {} funcione."
+
+msgid "Running as root"
+msgstr "Ejecutando como root"
+
+msgid "Run KUA as a normal user. It asks for the password only when a change needs it."
+msgstr "Ejecuta KUA como usuario normal. Pide la contraseña solo cuando un cambio la necesita."
+
+msgid "The KUA helper is not installed. See the README to install it."
+msgstr "El ayudante de KUA no está instalado. Mira el README para instalarlo."
+
+msgid "The change failed. See /var/log/kua/helper.log for details."
+msgstr "El cambio falló. Mira /var/log/kua/helper.log para más detalles."
 
 msgid "Installed"
 msgstr "Instalados"
@@ -157,9 +169,6 @@ msgstr "No tienes permiso para cambiar el sistema, o la contraseña era incorrec
 
 msgid "Another change is running. Try again when it ends."
 msgstr "Hay otro cambio en curso. Inténtalo de nuevo cuando termine."
-
-msgid "{} See /var/log/kua/helper.log for details."
-msgstr "{} Mira /var/log/kua/helper.log para más detalles."
 
 msgid "The running kernel cannot be removed."
 msgstr "No se puede eliminar el kernel en uso."

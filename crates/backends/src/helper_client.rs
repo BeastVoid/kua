@@ -5,7 +5,7 @@
 //! what the helper prints on its standard output is read, and it is only shown, as the
 //! result is decided by the exit code.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -34,6 +34,8 @@ pub enum Outcome {
     NotAuthorized,
     /// Another change is running.
     Busy,
+    /// `pkexec` or the helper is not installed.
+    Missing,
     /// It did not work, for this reason.
     Failed(String),
 }
@@ -96,6 +98,7 @@ fn run(mut command: Command, on_message: &mut dyn FnMut(&Message)) -> Outcome {
         .spawn();
     let mut child = match started {
         Ok(child) => child,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Outcome::Missing,
         Err(error) => return Outcome::Failed(format!("could not start the helper: {error}")),
     };
 
@@ -304,14 +307,14 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_helper_is_a_failure_not_a_crash() {
+    fn a_missing_helper_is_reported_not_a_crash() {
         let client = HelperClient::with_programs(
             Path::new("/nonexistent/pkexec"),
             Path::new("/nonexistent/helper"),
         );
         for execute in [false, true] {
             let (outcome, messages) = collect(&client, execute);
-            assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+            assert_eq!(outcome, Outcome::Missing);
             assert!(messages.is_empty());
         }
     }
