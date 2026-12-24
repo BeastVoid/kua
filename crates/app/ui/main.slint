@@ -16,7 +16,7 @@ export enum ListState { ready, loading, unavailable, failed }
 export enum Step { idle, checking, confirm, blocked, running, finished }
 
 // How a change ended.
-export enum Ending { done, cancelled, not-authorized, busy, failed }
+export enum Ending { done, cancelled, not-authorized, busy, missing, failed }
 
 // Reasons to stop or to be careful, as the safety checks give them.
 export enum ProblemKind {
@@ -84,6 +84,10 @@ component KernelList inherits ListView {
     callback chosen(KernelRow);
 
     for row in root.rows: HorizontalLayout {
+        accessible-role: list-item;
+        accessible-label: row.version + ", " + row.package
+            + (row.running ? ", " + @tr("Running") : "")
+            + (row.older ? ", " + @tr("Older") : "");
         padding: 6px;
         spacing: 8px;
 
@@ -126,7 +130,7 @@ component KernelList inherits ListView {
 
             if !row.running: Button {
                 text: root.action-text;
-                accessible-description: row.version;
+                accessible-label: root.action-text + " " + row.version;
                 clicked => {
                     root.chosen(row);
                 }
@@ -140,6 +144,8 @@ component Dialog inherits Rectangle {
     in property <string> title;
 
     background: #000000a0;
+    accessible-role: groupbox;
+    accessible-label: root.title;
 
     TouchArea { }
 
@@ -316,9 +322,10 @@ export component MainWindow inherits Window {
     in property <string> architecture;
     in property <string> package-manager;
     in property <UnsupportedReason> unsupported-reason;
+    // The program runs as root.
+    in property <bool> as-root;
     // The lists are only shown when ready.
     in property <ListState> list-state;
-    in property <string> list-error;
     in property <[KernelRow]> installed;
     in property <[KernelRow]> available;
     in property <[KernelRow]> all-available;
@@ -333,7 +340,6 @@ export component MainWindow inherits Window {
     in property <string> disk-size;
     in property <string> progress-line;
     in property <Ending> ending;
-    in property <string> failure;
     callback request-change(bool, string, string);
     callback confirm-change();
     callback close-dialog();
@@ -349,7 +355,7 @@ export component MainWindow inherits Window {
     private property <string> list-message:
         root.list-state == ListState.loading ? @tr("Loading kernels...")
         : root.list-state == ListState.unavailable ? @tr("Listing kernels with {} is not available yet.", root.package-manager)
-        : root.list-state == ListState.failed ? @tr("Could not list the kernels. {}", root.list-error)
+        : root.list-state == ListState.failed ? @tr("Could not list the kernels. Check that {} works.", root.package-manager)
         : "";
 
     title: @tr("KUA - Kernel Upgrade App");
@@ -366,6 +372,29 @@ export component MainWindow inherits Window {
             text: @tr("Kernel Upgrade App {}", root.app-version);
             font-size: 20px;
             font-weight: 700;
+        }
+
+        if root.as-root: Rectangle {
+            border-width: 2px;
+            border-color: #f0ad4e;
+            border-radius: 6px;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 4px;
+
+                Text {
+                    text: @tr("Running as root");
+                    font-weight: 700;
+                    color: Palette.foreground;
+                }
+
+                Text {
+                    text: @tr("Run KUA as a normal user. It asks for the password only when a change needs it.");
+                    wrap: word-wrap;
+                    color: Palette.foreground;
+                }
+            }
         }
 
         if root.unsupported-reason != UnsupportedReason.none: Rectangle {
@@ -545,7 +574,8 @@ export component MainWindow inherits Window {
                 : root.ending == Ending.cancelled ? @tr("The password window was closed. Nothing was changed.")
                 : root.ending == Ending.not-authorized ? @tr("You are not allowed to change the system, or the password was wrong.")
                 : root.ending == Ending.busy ? @tr("Another change is running. Try again when it ends.")
-                : @tr("{} See /var/log/kua/helper.log for details.", root.failure);
+                : root.ending == Ending.missing ? @tr("The KUA helper is not installed. See the README to install it.")
+                : @tr("The change failed. See /var/log/kua/helper.log for details.");
             wrap: word-wrap;
             color: Palette.foreground;
         }

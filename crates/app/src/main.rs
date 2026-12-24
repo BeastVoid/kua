@@ -111,7 +111,8 @@ fn load_kernels(window: &MainWindow, system: &System) {
                 window.set_list_state(ListState::Ready);
             }
             Err(error) => {
-                window.set_list_error(error.to_string().into());
+                // The window only says that it failed, the cause is for terminals.
+                eprintln!("Could not list the kernels: {error}");
                 window.set_list_state(ListState::Failed);
             }
         });
@@ -173,25 +174,32 @@ fn show_review(window: &MainWindow, review: &Review) {
     window.set_disk_size(disk.into());
 }
 
-/// A sentence for the failure text, as the helper gives it without a point.
-fn sentence(text: &str) -> String {
-    format!("{}.", text.trim().trim_end_matches('.'))
-}
-
-/// Shows how a change ended, or why it could not start.
+/// Shows how a change ended, or why it could not start. The window only has short
+/// translated texts, so the helper's own words go to the terminal and the log.
 fn finish(window: &MainWindow, outcome: Outcome) {
-    let (ending, failure) = match outcome {
-        Outcome::Done => (Ending::Done, String::new()),
-        Outcome::Cancelled => (Ending::Cancelled, String::new()),
-        Outcome::NotAuthorized => (Ending::NotAuthorized, String::new()),
-        Outcome::Busy => (Ending::Busy, String::new()),
-        Outcome::Failed(reason) => (Ending::Failed, sentence(&reason)),
+    let ending = match outcome {
+        Outcome::Done => Ending::Done,
+        Outcome::Cancelled => Ending::Cancelled,
+        Outcome::NotAuthorized => Ending::NotAuthorized,
+        Outcome::Busy => Ending::Busy,
+        Outcome::Missing => Ending::Missing,
+        Outcome::Failed(reason) => {
+            eprintln!("The change failed: {reason}");
+            Ending::Failed
+        }
         // The reasons were shown already, so only the end is left.
-        Outcome::Refused => (Ending::Failed, sentence("The change was refused")),
+        Outcome::Refused => Ending::Failed,
     };
     window.set_ending(ending);
-    window.set_failure(failure.into());
     window.set_step(Step::Finished);
+}
+
+/// Whether the program runs as root, which it should not: it asks for the password only
+/// when a change needs it.
+fn running_as_root() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // The owner of `/proc/self` is the user of the process.
+    std::fs::metadata("/proc/self").is_ok_and(|meta| meta.uid() == 0)
 }
 
 /// Asks the helper what the checks say, which needs no password.
@@ -255,6 +263,10 @@ fn start_change(window: &MainWindow, pending: Pending) {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    if std::env::args().any(|arg| arg == "--version" || arg == "-V") {
+        println!("KUA {VERSION}");
+        return Ok(());
+    }
     let system = kua_core::detect(Path::new("/"));
     let summary = Summary::new(&system);
 
@@ -276,6 +288,7 @@ fn main() -> Result<(), slint::PlatformError> {
     window.set_architecture(summary.architecture.into());
     window.set_package_manager(summary.package_manager.into());
     window.set_unsupported_reason(reason(summary.unsupported));
+    window.set_as_root(running_as_root());
     load_kernels(&window, &system);
 
     let pending: Rc<RefCell<Option<Pending>>> = Rc::default();
