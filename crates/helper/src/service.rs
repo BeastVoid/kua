@@ -3,7 +3,9 @@
 use std::io::{self, Write};
 
 use kua_core::protocol::{exit, Action, Message};
-use kua_core::{check, Backend, BackendError, Facts, InstallSize, Kernel, Operation, Report};
+use kua_core::{
+    check, Backend, BackendError, Facts, InstallSize, Kernel, Operation, Problem, Report,
+};
 
 use crate::request::{Mode, Request};
 
@@ -75,15 +77,37 @@ fn evaluate(request: &Request, services: &Services) -> Result<Evaluation, (Messa
         Err(error) => return Err((Message::Failed(error.to_string()), exit::FAILED)),
     };
 
+    // The package manager is asked too, so that the app can tell before the password what
+    // would fail after it.
+    let mut refusal = None;
     let operation = match request.action {
         Action::Install => {
-            // If the package manager cannot tell, the checks use fixed amounts.
-            facts.install_size = services.backend.install_size(&found).ok().flatten();
+            match services
+                .backend
+                .install_size(&found, &facts.running_release)
+            {
+                // Without a size, the checks use fixed amounts.
+                Ok(size) => facts.install_size = size,
+                Err(error) => {
+                    eprintln!("kua-helper: {error}");
+                    refusal = Some(Problem::CannotInstall);
+                }
+            }
             Operation::Install(&found)
         }
-        Action::Remove => Operation::Remove(&found),
+        Action::Remove => {
+            let needed_by = services
+                .backend
+                .needed_by(&found)
+                .map_err(|error| (Message::Failed(error.to_string()), exit::FAILED))?;
+            if !needed_by.is_empty() {
+                refusal = Some(Problem::NeededBy(needed_by.join(",")));
+            }
+            Operation::Remove(&found)
+        }
     };
-    let report = check(services.backend, &facts, operation);
+    let mut report = check(services.backend, &facts, operation);
+    report.blocks.extend(refusal);
     Ok(Evaluation {
         kernel: found,
         report,
@@ -195,8 +219,26 @@ mod tests {
     }
 
     impl Backend for FakeBackend {
-        fn install_size(&self, _kernel: &Kernel) -> Result<Option<InstallSize>, BackendError> {
+        fn install_size(
+            &self,
+            kernel: &Kernel,
+            release: &str,
+        ) -> Result<Option<InstallSize>, BackendError> {
+            assert_eq!(release, RUNNING);
+            if kernel.package.ends_with("-broken") {
+                return Err(BackendError::Parse("E: unmet dependencies".to_string()));
+            }
             Ok(self.size)
+        }
+
+        fn needed_by(&self, kernel: &Kernel) -> Result<Vec<String>, BackendError> {
+            let needed = kernel.package.ends_with("-needed");
+            let packages = ["linux-image-generic", "linux-generic"];
+            Ok(packages
+                .iter()
+                .filter(|_| needed)
+                .map(|name| name.to_string())
+                .collect())
         }
 
         fn family(&self) -> Family {
@@ -208,7 +250,11 @@ mod tests {
         }
 
         fn available(&self) -> Result<Vec<Kernel>, BackendError> {
-            Ok(vec![kernel("7.3.0-16-generic"), kernel("7.3.0-1009-aws")])
+            Ok(vec![
+                kernel("7.3.0-16-generic"),
+                kernel("7.3.0-1009-aws"),
+                kernel("7.3.0-16-broken"),
+            ])
         }
 
         fn flavour(&self, kernel: &Kernel) -> String {
@@ -315,6 +361,27 @@ mod tests {
             ["block running-kernel", "warn no-fallback", "result refused"]
         );
         assert!(recorder.done.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_check_tells_what_the_package_manager_would_refuse() {
+        let recorder = Recorder::default();
+        let install = request(Mode::Check, Action::Install, "7.3.0-16-broken");
+        let (code, lines) = run(&install, &recorder, facts(&[RUNNING]));
+        assert_eq!(code, exit::REFUSED);
+        assert_eq!(lines[0], "block cannot-install");
+
+        let removal = request(Mode::Check, Action::Remove, "7.3.0-16-needed");
+        let installed = facts(&[RUNNING, "7.3.0-9-generic", "7.3.0-16-needed"]);
+        let (code, lines) = run(&removal, &recorder, installed);
+        assert_eq!(code, exit::REFUSED);
+        assert_eq!(
+            lines,
+            [
+                "block needed-by linux-image-generic,linux-generic",
+                "result refused"
+            ]
+        );
     }
 
     #[test]

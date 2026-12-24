@@ -179,6 +179,11 @@ pub enum Problem {
         free: u64,
         needed: u64,
     },
+    /// Blocks: these packages need the kernel, and would be removed with it. They are
+    /// separated by commas.
+    NeededBy(String),
+    /// Blocks: the package manager says that the installation would fail.
+    CannotInstall,
     /// Warns: only one kernel would be left, so there is no fallback.
     NoFallback,
     /// Warns: the kernel is of another flavour than the running one.
@@ -213,6 +218,8 @@ impl fmt::Display for Problem {
                     needed / MIB
                 )
             }
+            Self::NeededBy(packages) => write!(f, "other packages need it: {packages}"),
+            Self::CannotInstall => f.write_str("the package manager cannot install it"),
             Self::NoFallback => f.write_str("only one kernel would be left, with no fallback"),
             Self::OtherFlavour => f.write_str("the flavour differs from the running kernel"),
             Self::SpaceUnknown => f.write_str("the free disk space could not be checked"),

@@ -1,15 +1,10 @@
 //! Installing and removing kernels with `apt-get`. Only the helper, which runs as root,
 //! makes changes, and only after the safety checks allowed them.
 
-use std::collections::HashSet;
-
 use kua_core::Kernel;
 
-use crate::apt::{checked, release_of, APT_GET};
-use crate::apt_plan::Plan;
+use crate::apt::{to_install, to_remove, APT_GET, DPKG_QUERY};
 use crate::{CommandRunner, SystemRunner};
-
-const DPKG_QUERY: &str = "/usr/bin/dpkg-query";
 
 /// Options for every change. Nothing may ask a question, as nobody can answer, and an
 /// old configuration file is kept instead of replaced. Another `apt` that holds the lock
@@ -44,12 +39,17 @@ impl<R: CommandRunner> AptChanger<R> {
         Self { runner }
     }
 
-    /// Installs the kernel with what it depends on. `progress` gets each line `apt-get`
-    /// prints.
+    /// Installs the kernel with what it depends on, and with the packages that the running
+    /// kernel, with `release`, has too. `progress` gets each line `apt-get` prints.
     ///
     /// `--no-remove` makes `apt-get` give up instead of removing other packages.
-    pub fn install(&self, kernel: &Kernel, progress: &mut dyn FnMut(&str)) -> Result<(), String> {
-        let packages = [kernel.package.clone()];
+    pub fn install(
+        &self,
+        kernel: &Kernel,
+        release: &str,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<(), String> {
+        let packages = to_install(&self.runner, kernel, release).map_err(|e| e.to_string())?;
         let args = arguments(&["install", "--no-remove"], &packages);
         self.run(&args, progress)?;
         self.require_state(&kernel.package, true)
@@ -57,35 +57,20 @@ impl<R: CommandRunner> AptChanger<R> {
 
     /// Removes the kernel and the packages that belong only to it: its modules, its
     /// headers and so on. Before that, `apt-get` simulates it, and nothing happens if it
-    /// would remove anything else. That is what happens when the kernel is the newest and
-    /// a metapackage such as `linux-image-generic` depends on it.
+    /// would remove anything else.
     pub fn remove(&self, kernel: &Kernel, progress: &mut dyn FnMut(&str)) -> Result<(), String> {
-        let release =
-            release_of(&kernel.package).ok_or("not the package of a kernel image".to_string())?;
-        let own = self.packages_of(release)?;
-        if !own.contains(&kernel.package) {
+        let removal = to_remove(&self.runner, kernel).map_err(|e| e.to_string())?;
+        if !removal.own.contains(&kernel.package) {
             return Err("that kernel is not installed".to_string());
         }
-        let mut own: Vec<String> = own.into_iter().collect();
-        own.sort();
-
-        let args = arguments(&["-s", "purge"], &own);
-        let output = self.runner.run(APT_GET, &args).map_err(|e| e.to_string())?;
-        let plan = Plan::parse(&checked(APT_GET, output).map_err(|e| e.to_string())?);
-        let others: Vec<&str> = plan
-            .remove
-            .iter()
-            .map(String::as_str)
-            .filter(|name| !own.iter().any(|own| own == name))
-            .collect();
-        if !others.is_empty() {
+        if !removal.others.is_empty() {
             return Err(format!(
                 "apt would also remove {}, so nothing was changed",
-                others.join(", ")
+                removal.others.join(", ")
             ));
         }
 
-        let args = arguments(&["purge"], &own);
+        let args = arguments(&["purge"], &removal.own);
         self.run(&args, progress)?;
         self.require_state(&kernel.package, false)
     }
@@ -96,29 +81,6 @@ impl<R: CommandRunner> AptChanger<R> {
             Ok(false) => Err("apt-get failed, see the log".to_string()),
             Err(error) => Err(error.to_string()),
         }
-    }
-
-    /// The installed packages that belong to the kernel `release`: the ones whose name
-    /// ends with it, such as `linux-image-<release>` and `linux-modules-<release>`.
-    /// Packages for a whole series, such as `linux-headers-7.3.0-9`, are shared by
-    /// flavours, and stay.
-    fn packages_of(&self, release: &str) -> Result<HashSet<String>, String> {
-        let format = "-f=${Package}\t${db:Status-Status}\n";
-        let output = self
-            .runner
-            .run(DPKG_QUERY, &["-W", format, "linux-*"])
-            .map_err(|e| e.to_string())?;
-        let stdout = checked(DPKG_QUERY, output).map_err(|e| e.to_string())?;
-        let ending = format!("-{release}");
-
-        Ok(stdout
-            .lines()
-            .filter_map(|line| line.split_once('\t'))
-            .filter(|(name, status)| {
-                *status != "not-installed" && name.starts_with("linux-") && name.ends_with(&ending)
-            })
-            .map(|(name, _)| name.to_string())
-            .collect())
     }
 
     /// Checks what `apt-get` did, as it can exit well and still not have done it.
@@ -162,6 +124,8 @@ mod tests {
         }
     }
 
+    const RUNNING: &str = "7.3.0-15-generic";
+
     fn kernel(release: &str) -> Kernel {
         Kernel {
             package: format!("linux-image-{release}"),
@@ -192,6 +156,8 @@ mod tests {
         listing: String,
         /// What `apt-get -s` prints.
         simulation: String,
+        /// What `apt-cache policy` prints.
+        policy: String,
         /// Whether the real `apt-get` succeeds.
         apt_succeeds: bool,
         /// The status `dpkg-query` reports for one package after the change.
@@ -204,6 +170,7 @@ mod tests {
             Self {
                 listing: listing.to_string(),
                 simulation: String::new(),
+                policy: String::new(),
                 apt_succeeds: true,
                 status: Some("installed"),
                 calls: RefCell::default(),
@@ -234,6 +201,7 @@ mod tests {
                     Ok(output)
                 }
                 ("apt-get", _) => Ok(failed()),
+                ("apt-cache", Some(&"policy")) => Ok(ok(&self.policy)),
                 ("dpkg-query", _) if args.contains(&"linux-*") => Ok(ok(&self.listing)),
                 ("dpkg-query", _) => match self.status {
                     Some(status) => Ok(ok(status)),
@@ -254,7 +222,7 @@ mod tests {
         let mut log = Vec::new();
         let changer = AptChanger::new(&system);
         changer
-            .install(&kernel("7.3.0-11-generic"), &mut |line| {
+            .install(&kernel("7.3.0-11-generic"), RUNNING, &mut |line| {
                 log.push(line.to_string())
             })
             .unwrap();
@@ -274,11 +242,45 @@ mod tests {
     }
 
     #[test]
+    fn installs_what_the_running_kernel_has_too() {
+        let mut system = FakeSystem::new(
+            "linux-image-7.3.0-15-generic\tinstalled\n\
+             linux-modules-extra-7.3.0-15-generic\tinstalled\n\
+             linux-headers-7.3.0-15-generic\tinstalled\n\
+             linux-headers-7.3.0-15\tinstalled\n\
+             linux-tools-7.3.0-15-generic\tconfig-files\n\
+             linux-modules-nvidia-580-7.3.0-15-generic\tinstalled\n",
+        );
+        // The driver is not offered for this kernel.
+        system.policy = "linux-modules-extra-7.3.0-11-generic:\n        500 http://archive main\n\
+                         linux-headers-7.3.0-11-generic:\n        500 http://archive main\n"
+            .to_string();
+        AptChanger::new(&system)
+            .install(&kernel("7.3.0-11-generic"), RUNNING, &mut |_| {})
+            .unwrap();
+
+        // Only the packages of the kernel itself that are really installed count.
+        assert!(system.calls.borrow().contains(
+            &"apt-cache policy linux-modules-extra-7.3.0-11-generic \
+              linux-headers-7.3.0-11-generic linux-modules-nvidia-580-7.3.0-11-generic"
+                .to_string()
+        ));
+        let call = &system.real_calls()[0];
+        assert!(
+            call.ends_with(
+                " -- linux-image-7.3.0-11-generic linux-modules-extra-7.3.0-11-generic \
+                 linux-headers-7.3.0-11-generic"
+            ),
+            "{call}"
+        );
+    }
+
+    #[test]
     fn an_installation_that_fails_is_an_error() {
         let mut system = FakeSystem::new("");
         system.apt_succeeds = false;
         let error = AptChanger::new(&system)
-            .install(&kernel("7.3.0-11-generic"), &mut |_| {})
+            .install(&kernel("7.3.0-11-generic"), RUNNING, &mut |_| {})
             .unwrap_err();
         assert!(error.contains("apt-get failed"), "{error}");
     }
@@ -289,7 +291,7 @@ mod tests {
         let mut system = FakeSystem::new("");
         system.status = Some("config-files");
         let error = AptChanger::new(&system)
-            .install(&kernel("7.3.0-11-generic"), &mut |_| {})
+            .install(&kernel("7.3.0-11-generic"), RUNNING, &mut |_| {})
             .unwrap_err();
         assert!(error.contains("is not installed"), "{error}");
     }
