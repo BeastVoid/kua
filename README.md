@@ -90,10 +90,13 @@ sudo sh contrib/install-helper.sh
 Checking a change does not need root: `kua-helper check remove <package>`.
 To remove it again: `sudo sh contrib/install-helper.sh --uninstall`.
 
-Installing a kernel runs `apt-get install --no-remove`, so it never removes other packages.
+Installing a kernel runs `apt-get install --no-remove`, so it never removes other packages. It
+also installs the packages that the running kernel has, if they are offered for the new one: extra
+drivers, headers (which DKMS drivers such as NVIDIA are built with) and modules such as ZFS.
 Removing one purges the kernel and the packages that belong only to it (its modules and
 headers). It is simulated first, and refused if `apt` would remove anything else, such as the
-`linux-image-generic` metapackage that depends on the newest kernel. Before an installation, the
+`linux-image-generic` metapackage that depends on the newest kernel. Headers shared
+by several flavours stay, and `sudo apt autoremove` removes them when no kernel needs them. Before an installation, the
 helper asks `apt` for the download and disk sizes and checks the free space with them.
 
 The log can only be read by root. Each change writes a `start` line before it is made, and an

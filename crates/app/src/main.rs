@@ -133,6 +133,8 @@ fn notice(problem: &Problem) -> Notice {
         Problem::LastKernel => ProblemKind::LastKernel,
         Problem::AlreadyInstalled => ProblemKind::AlreadyInstalled,
         Problem::LowSpace { .. } => ProblemKind::LowSpace,
+        Problem::NeededBy(_) => ProblemKind::NeededBy,
+        Problem::CannotInstall => ProblemKind::CannotInstall,
         Problem::NoFallback => ProblemKind::NoFallback,
         Problem::OtherFlavour => ProblemKind::OtherFlavour,
         Problem::SpaceUnknown => ProblemKind::SpaceUnknown,
@@ -149,8 +151,13 @@ fn notice(problem: &Problem) -> Notice {
         ),
         _ => Default::default(),
     };
+    let packages = match problem {
+        Problem::NeededBy(packages) => packages.replace(',', ", "),
+        _ => String::new(),
+    };
     Notice {
         kind,
+        packages: packages.into(),
         place: place.into(),
         free: free.into(),
         needed: needed.into(),

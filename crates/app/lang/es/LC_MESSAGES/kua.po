@@ -155,8 +155,14 @@ msgstr "Se te pedirá la contraseña."
 msgid "Do not turn off the computer."
 msgstr "No apagues el equipo."
 
-msgid "Restart the computer to use the new kernel."
-msgstr "Reinicia el equipo para usar el kernel nuevo."
+msgid "Restart the computer to use it. If another kernel starts, choose this one in the advanced options of the boot menu."
+msgstr "Reinicia el equipo para usarlo. Si arranca otro kernel, elige este en las opciones avanzadas del menú de arranque."
+
+msgid "Other packages need this kernel: {}. They usually need the newest one."
+msgstr "Otros paquetes necesitan este kernel: {}. Suelen necesitar el más nuevo."
+
+msgid "The package manager cannot install this kernel and the packages it needs."
+msgstr "El gestor de paquetes no puede instalar este kernel y los paquetes que necesita."
 
 msgid "The kernel was removed."
 msgstr "Se eliminó el kernel."

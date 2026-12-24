@@ -8,7 +8,7 @@ use crate::apt_plan::{sum_sizes, Plan};
 use crate::{CommandOutput, CommandRunner, SystemRunner};
 
 // Absolute paths, so that `PATH` cannot replace the programs.
-const DPKG_QUERY: &str = "/usr/bin/dpkg-query";
+pub(crate) const DPKG_QUERY: &str = "/usr/bin/dpkg-query";
 const APT_CACHE: &str = "/usr/bin/apt-cache";
 pub(crate) const APT_GET: &str = "/usr/bin/apt-get";
 
@@ -101,9 +101,15 @@ impl<R: CommandRunner> Backend for AptBackend<R> {
         release_of(&kernel.package) == Some(release)
     }
 
-    fn install_size(&self, kernel: &Kernel) -> Result<Option<InstallSize>, BackendError> {
+    fn install_size(
+        &self,
+        kernel: &Kernel,
+        release: &str,
+    ) -> Result<Option<InstallSize>, BackendError> {
+        let packages = to_install(&self.runner, kernel, release)?;
         // A simulation: nothing is installed, and root is not needed.
-        let args = ["-s", "install", "--no-remove", "--", &kernel.package];
+        let mut args = vec!["-s", "install", "--no-remove", "--"];
+        args.extend(packages.iter().map(String::as_str));
         let output = checked(APT_GET, self.runner.run(APT_GET, &args)?)?;
         let plan = Plan::parse(&output);
         // Nothing to install if apt thinks it is there already.
@@ -117,6 +123,84 @@ impl<R: CommandRunner> Backend for AptBackend<R> {
         let sizes = checked(APT_CACHE, self.runner.run(APT_CACHE, &args)?)?;
         Ok(Some(sum_sizes(&sizes)))
     }
+
+    fn needed_by(&self, kernel: &Kernel) -> Result<Vec<String>, BackendError> {
+        Ok(to_remove(&self.runner, kernel)?.others)
+    }
+}
+
+/// The packages that belong to the kernel `release`, and whether each is installed and not
+/// just has old configuration files. They are the ones whose name ends with it, such as
+/// `linux-image-<release>` and `linux-modules-<release>`. Packages for a whole series, such
+/// as `linux-headers-7.3.0-9`, are shared by flavours, and are not among them.
+fn packages_of(
+    runner: &dyn CommandRunner,
+    release: &str,
+) -> Result<Vec<(String, bool)>, BackendError> {
+    let format = "-f=${Package}\t${db:Status-Status}\n";
+    let output = runner.run(DPKG_QUERY, &["-W", format, "linux-*"])?;
+    let ending = format!("-{release}");
+    Ok(checked(DPKG_QUERY, output)?
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(name, status)| *status != "not-installed" && name.ends_with(&ending))
+        .map(|(name, status)| (name.to_string(), status == "installed"))
+        .collect())
+}
+
+/// The packages to install for `kernel`: its image, and what the running kernel has besides
+/// its own, if the repositories offer it for this one. The image alone can lack drivers
+/// (`linux-modules-extra-*`), ZFS, and the headers that DKMS drivers are built with. Only
+/// the metapackages, which always belong to the newest kernel, depend on those.
+pub(crate) fn to_install(
+    runner: &dyn CommandRunner,
+    kernel: &Kernel,
+    running: &str,
+) -> Result<Vec<String>, BackendError> {
+    let mut packages = vec![kernel.package.clone()];
+    let release = release_of(&kernel.package).unwrap_or_default();
+    let wanted: Vec<String> = packages_of(runner, running)?
+        .iter()
+        .filter(|(name, installed)| *installed && !name.starts_with(PREFIX))
+        .filter_map(|(name, _)| name.strip_suffix(running))
+        .map(|kind| format!("{kind}{release}"))
+        .collect();
+    if !wanted.is_empty() {
+        let mut args = vec!["policy"];
+        args.extend(wanted.iter().map(String::as_str));
+        let policy = checked(APT_CACHE, runner.run(APT_CACHE, &args)?)?;
+        packages.extend(in_repositories(&policy).iter().map(|name| name.to_string()));
+    }
+    Ok(packages)
+}
+
+/// What a removal takes.
+pub(crate) struct Removal {
+    /// The kernel and the packages that belong only to it.
+    pub own: Vec<String>,
+    /// Packages that would go too, as they need one of those. It happens when the kernel is
+    /// the newest, and a metapackage such as `linux-image-generic` depends on it.
+    pub others: Vec<String>,
+}
+
+/// Simulates the removal of `kernel`.
+pub(crate) fn to_remove(
+    runner: &dyn CommandRunner,
+    kernel: &Kernel,
+) -> Result<Removal, BackendError> {
+    let release = release_of(&kernel.package).unwrap_or_default();
+    let mut own: Vec<String> = packages_of(runner, release)?
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    own.sort();
+
+    let mut args = vec!["-s", "purge", "--"];
+    args.extend(own.iter().map(String::as_str));
+    let output = checked(APT_GET, runner.run(APT_GET, &args)?)?;
+    let mut others = Plan::parse(&output).remove;
+    others.retain(|name| !own.contains(name));
+    Ok(Removal { own, others })
 }
 
 pub(crate) fn checked(program: &str, output: CommandOutput) -> Result<String, BackendError> {
@@ -189,6 +273,8 @@ fn newest_first(kernels: impl Iterator<Item = Kernel>) -> Vec<Kernel> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const RUNNING: &str = "7.3.0-15-generic";
 
     /// Answers each command according to its first argument.
     struct FakeRunner(Vec<(&'static str, CommandOutput)>);
@@ -343,10 +429,14 @@ mod tests {
                           Inst linux-image-7.3.0-11-generic (7.3.0-11.12 Ubuntu [amd64])\n";
         let show = "Package: linux-modules-7.3.0-11-generic\nInstalled-Size: 100\nSize: 2000\n\n\
                     Package: linux-image-7.3.0-11-generic\nInstalled-Size: 50\nSize: 1000\n";
-        let backend = AptBackend::new(FakeRunner(vec![("-s", ok(simulation)), ("show", ok(show))]));
+        let backend = AptBackend::new(FakeRunner(vec![
+            ("-W", ok("")),
+            ("-s", ok(simulation)),
+            ("show", ok(show)),
+        ]));
         let kernel = kernel("linux-image-7.3.0-11-generic").unwrap();
         assert_eq!(
-            backend.install_size(&kernel),
+            backend.install_size(&kernel, RUNNING),
             Ok(Some(InstallSize {
                 download: 3000,
                 installed: 150 * 1024
@@ -357,22 +447,40 @@ mod tests {
     #[test]
     fn an_installed_kernel_has_nothing_to_install() {
         // The simulation has nothing to install, so there is no size.
-        let backend = AptBackend::new(FakeRunner(vec![(
-            "-s",
-            ok("0 upgraded, 0 newly installed\n"),
-        )]));
+        let backend = AptBackend::new(FakeRunner(vec![
+            ("-W", ok("")),
+            ("-s", ok("0 upgraded, 0 newly installed\n")),
+        ]));
         let kernel = kernel("linux-image-7.3.0-11-generic").unwrap();
-        assert_eq!(backend.install_size(&kernel), Ok(None));
+        assert_eq!(backend.install_size(&kernel, RUNNING), Ok(None));
     }
 
     #[test]
     fn a_failed_simulation_is_an_error() {
-        let backend = AptBackend::new(FakeRunner(vec![("-s", failed("E: Unable to correct"))]));
+        let backend = AptBackend::new(FakeRunner(vec![
+            ("-W", ok("")),
+            ("-s", failed("E: Unable to correct")),
+        ]));
         let kernel = kernel("linux-image-7.3.0-11-generic").unwrap();
         assert!(matches!(
-            backend.install_size(&kernel),
+            backend.install_size(&kernel, RUNNING),
             Err(BackendError::Command { .. })
         ));
+    }
+
+    #[test]
+    fn tells_which_packages_need_a_kernel() {
+        let simulation = "Purg linux-image-7.3.0-15-generic [7.3.0-15.15]\n\
+                          Purg linux-image-generic [7.3.0-15.15]\n";
+        let backend = AptBackend::new(FakeRunner(vec![
+            ("-W", ok("linux-image-7.3.0-15-generic\tinstalled\n")),
+            ("-s", ok(simulation)),
+        ]));
+        let kernel = kernel("linux-image-7.3.0-15-generic").unwrap();
+        assert_eq!(
+            backend.needed_by(&kernel),
+            Ok(vec!["linux-image-generic".to_string()])
+        );
     }
 
     #[test]

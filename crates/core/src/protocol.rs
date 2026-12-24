@@ -159,6 +159,9 @@ fn code(problem: &Problem) -> String {
             free,
             needed,
         } => format!("low-space {} {free} {needed}", mount_code(*mount)),
+        // The names of packages have no spaces.
+        Problem::NeededBy(packages) => format!("needed-by {packages}"),
+        Problem::CannotInstall => "cannot-install".to_string(),
         Problem::NoFallback => "no-fallback".to_string(),
         Problem::OtherFlavour => "other-flavour".to_string(),
         Problem::SpaceUnknown => "space-unknown".to_string(),
@@ -187,6 +190,8 @@ fn from_code(text: &str) -> Option<Problem> {
                 needed: words.next()?.parse().ok()?,
             }
         }
+        "needed-by" => Problem::NeededBy(words.next()?.to_string()),
+        "cannot-install" => Problem::CannotInstall,
         "no-fallback" => Problem::NoFallback,
         "other-flavour" => Problem::OtherFlavour,
         "space-unknown" => Problem::SpaceUnknown,
@@ -209,6 +214,10 @@ mod tests {
                 free: 123,
                 needed: 456,
             }),
+            Message::Block(Problem::NeededBy(
+                "linux-image-generic,linux-generic".to_string(),
+            )),
+            Message::Block(Problem::CannotInstall),
             Message::Warn(Problem::NoFallback),
             Message::Size {
                 download: 190_000_000,
@@ -278,6 +287,8 @@ mod tests {
             "block low-space boot 1",
             "block low-space sideways 1 2",
             "block running-kernel extra",
+            "block needed-by",
+            "block needed-by linux-generic extra",
             "result maybe",
             "size",
             "size 1",

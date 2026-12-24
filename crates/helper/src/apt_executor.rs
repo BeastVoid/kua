@@ -15,13 +15,16 @@ const TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 pub struct AptExecutor {
     changer: AptChanger<SystemRunner>,
+    /// The running kernel.
+    release: String,
 }
 
 impl AptExecutor {
-    pub fn new() -> Self {
+    pub fn new(release: &str) -> Self {
         let runner = SystemRunner::default().with_timeout(TIMEOUT);
         Self {
             changer: AptChanger::new(runner),
+            release: release.to_string(),
         }
     }
 }
@@ -34,7 +37,7 @@ impl Executor for AptExecutor {
         progress: &mut dyn FnMut(&str),
     ) -> Result<(), String> {
         match action {
-            Action::Install => self.changer.install(kernel, progress),
+            Action::Install => self.changer.install(kernel, &self.release, progress),
             Action::Remove => self.changer.remove(kernel, progress),
         }
     }

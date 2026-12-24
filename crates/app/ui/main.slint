@@ -25,6 +25,8 @@ export enum ProblemKind {
     last-kernel,
     already-installed,
     low-space,
+    needed-by,
+    cannot-install,
     no-fallback,
     other-flavour,
     space-unknown,
@@ -32,6 +34,8 @@ export enum ProblemKind {
 
 export struct Notice {
     kind: ProblemKind,
+    // Only for needed by: the names of the packages.
+    packages: string,
     // Only for low space: where, and how much is free and needed.
     place: string,
     free: string,
@@ -201,6 +205,12 @@ component NoticeList inherits VerticalLayout {
         }
         if (notice.kind == ProblemKind.low-space) {
             return @tr("{} has {} free, but {} are needed.", notice.place, notice.free, notice.needed);
+        }
+        if (notice.kind == ProblemKind.needed-by) {
+            return @tr("Other packages need this kernel: {}. They usually need the newest one.", notice.packages);
+        }
+        if (notice.kind == ProblemKind.cannot-install) {
+            return @tr("The package manager cannot install this kernel and the packages it needs.");
         }
         if (notice.kind == ProblemKind.no-fallback) {
             return @tr("Only one kernel would be left, so there would be no fallback if it fails to start.");
@@ -570,7 +580,7 @@ export component MainWindow inherits Window {
 
         if root.step == Step.finished: Text {
             text:
-                root.ending == Ending.done ? (root.installing ? @tr("Restart the computer to use the new kernel.") : @tr("The kernel was removed."))
+                root.ending == Ending.done ? (root.installing ? @tr("Restart the computer to use it. If another kernel starts, choose this one in the advanced options of the boot menu.") : @tr("The kernel was removed."))
                 : root.ending == Ending.cancelled ? @tr("The password window was closed. Nothing was changed.")
                 : root.ending == Ending.not-authorized ? @tr("You are not allowed to change the system, or the password was wrong.")
                 : root.ending == Ending.busy ? @tr("Another change is running. Try again when it ends.")

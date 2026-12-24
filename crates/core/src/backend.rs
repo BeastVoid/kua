@@ -60,8 +60,20 @@ pub trait Backend {
     fn is_running(&self, kernel: &Kernel, release: &str) -> bool;
 
     /// What installing `kernel` would download and write, asked from the package
-    /// manager without installing anything. `None` if it cannot tell.
-    fn install_size(&self, _kernel: &Kernel) -> Result<Option<InstallSize>, BackendError> {
+    /// manager without installing anything. `None` if it cannot tell, and an error if the
+    /// installation would fail. It includes the packages that the running kernel, with
+    /// `release`, has too.
+    fn install_size(
+        &self,
+        _kernel: &Kernel,
+        _release: &str,
+    ) -> Result<Option<InstallSize>, BackendError> {
         Ok(None)
+    }
+
+    /// The packages of others that would be removed together with `kernel`, as they need
+    /// it. Nothing is removed to find out.
+    fn needed_by(&self, _kernel: &Kernel) -> Result<Vec<String>, BackendError> {
+        Ok(Vec::new())
     }
 }

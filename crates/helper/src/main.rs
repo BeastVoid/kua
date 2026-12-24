@@ -93,7 +93,7 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
     let journal = Journal::new(Path::new(LOG_FILE), invoker);
     let record = |text: &str| journal.record(now(), text);
     // A change is only made after its first log line is written.
-    let apt = AptExecutor::new();
+    let apt = AptExecutor::new(&system.kernel);
     let executor = Logged {
         inner: &apt,
         record: &record,
