@@ -30,9 +30,17 @@ Later, get the latest version from the [GitHub Releases page](https://github.com
 Versions below 1.0 are pre-releases.
 
 ```sh
+sha256sum -c KUA-*-x86_64.tar.gz.sha256
 tar -xzf KUA-*-x86_64.tar.gz
+cd KUA-*-x86_64
+sudo sh contrib/install-helper.sh
 ./kua
 ```
+
+The archive is for x86_64 systems with glibc 2.35 or newer, such as Ubuntu 22.04, Debian 12 and
+later versions. It needs `libfontconfig1` and `pkexec`, which most desktop systems have. The
+second to last command installs [the helper](#the-helper). Without it, KUA shows the kernels but
+cannot change them. Install it again after downloading a new version.
 
 ## Languages
 
@@ -64,6 +72,9 @@ Use `./target/release/kua --info` to print the system information without openin
 asks for your password only when a change needs it.
 
 Run the tests with `cargo test --workspace`.
+
+`sh contrib/release/make.sh` builds the release archive in an Ubuntu 22.04 container and tests it
+in clean Ubuntu 22.04 and Debian 12 ones. It needs `podman` or `docker`, and writes to `target/dist`.
 
 ### The helper
 
