@@ -82,6 +82,22 @@ component Badge inherits Rectangle {
     }
 }
 
+// One line of a list. The even ones are a bit darker, or lighter in a dark theme.
+component ListRow inherits Rectangle {
+    // From zero.
+    in property <int> index;
+
+    background: mod(root.index, 2) == 1 ? Palette.foreground.with-alpha(0.05) : transparent;
+    border-radius: 4px;
+
+    HorizontalLayout {
+        padding: 6px;
+        spacing: 8px;
+
+        @children
+    }
+}
+
 component KernelList inherits ListView {
     in property <[KernelRow]> rows;
     // What the button of each row does. The running kernel has none.
@@ -89,13 +105,12 @@ component KernelList inherits ListView {
     in property <bool> active;
     callback chosen(KernelRow);
 
-    for row in root.rows: HorizontalLayout {
+    for row[index] in root.rows: ListRow {
+        index: index;
         accessible-role: list-item;
         accessible-label: row.version + ", " + row.package
             + (row.running ? ", " + @tr("Running") : "")
             + (row.older ? ", " + @tr("Older") : "");
-        padding: 6px;
-        spacing: 8px;
 
         VerticalLayout {
             horizontal-stretch: 1;
@@ -108,7 +123,7 @@ component KernelList inherits ListView {
             Text {
                 text: row.package;
                 font-size: 11px;
-                opacity: 60%;
+                opacity: 65%;
                 overflow: elide;
             }
         }
