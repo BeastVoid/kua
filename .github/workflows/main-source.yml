@@ -1,0 +1,25 @@
+name: Main source
+
+# GitHub has no setting for this. The rules of `main` require this check, so it must run on
+# every pull request to `main`, without path filters.
+on:
+  pull_request:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  from-develop:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Only develop can be merged into main
+        env:
+          # With the repository, as a fork can have a `develop` too.
+          SOURCE: ${{ github.event.pull_request.head.repo.full_name }}:${{ github.head_ref }}
+          EXPECTED: ${{ github.repository }}:develop
+        run: |
+          echo "This pull request comes from $SOURCE"
+          if [[ $SOURCE != "$EXPECTED" ]]; then
+            echo "::error::Open the pull request against develop. Only develop is merged into main."
+            exit 1
+          fi
