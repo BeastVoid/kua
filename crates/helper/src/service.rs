@@ -117,15 +117,15 @@ fn evaluate(request: &Request, services: &Services) -> Result<Evaluation, (Messa
 
 /// Handles a request and returns the exit code, see [`exit`].
 pub fn handle(request: &Request, services: &Services, out: &mut dyn Write) -> i32 {
-    let first = match evaluate(request, services) {
+    let evaluation = match evaluate(request, services) {
         Ok(result) => result,
         Err((message, code)) => {
             say(out, &message);
             return code;
         }
     };
-    let report = first.report;
-    if let Some(size) = first.size {
+    let report = evaluation.report;
+    if let Some(size) = evaluation.size {
         say(
             out,
             &Message::Size {
@@ -149,28 +149,10 @@ pub fn handle(request: &Request, services: &Services, out: &mut dyn Write) -> i3
         return exit::OK;
     }
 
-    // The system can change between the first check and now, for example if another
-    // program installs a kernel or fills the disk. It is read again right before the
-    // change, and only a change that is still allowed goes on.
-    let second = match evaluate(request, services) {
-        Ok(result) => result,
-        Err((message, code)) => {
-            say(out, &message);
-            return code;
-        }
-    };
-    if !second.report.is_allowed() {
-        for problem in &second.report.blocks {
-            say(out, &Message::Block(problem.clone()));
-        }
-        say(out, &Message::Refused);
-        return exit::REFUSED;
-    }
-
     let mut progress = |line: &str| say(out, &Message::Log(line.to_string()));
     match services
         .executor
-        .run(request.action, &second.kernel, &mut progress)
+        .run(request.action, &evaluation.kernel, &mut progress)
     {
         Ok(()) => {
             say(out, &Message::Done);
@@ -312,7 +294,7 @@ mod tests {
     /// Returns the exit code and the lines that were printed.
     fn run(
         request: &Request,
-        executor: &Recorder,
+        executor: &dyn Executor,
         facts: Result<Facts, BackendError>,
     ) -> (i32, Vec<String>) {
         let facts = move || facts.clone();
@@ -419,69 +401,6 @@ mod tests {
         assert_eq!(lines, ["result failed apt-get failed"]);
     }
 
-    /// Answers each reading of the system with the next of `readings`.
-    fn run_with_changing_system(
-        request: &Request,
-        executor: &dyn Executor,
-        readings: Vec<Result<Facts, BackendError>>,
-    ) -> (i32, Vec<String>) {
-        let next = std::cell::Cell::new(0);
-        let facts = || {
-            let index = next.get().min(readings.len() - 1);
-            next.set(next.get() + 1);
-            readings[index].clone()
-        };
-        let services = Services {
-            backend: &FakeBackend { size: None },
-            executor,
-            facts: &facts,
-        };
-        let mut out = Vec::new();
-        let code = handle(request, &services, &mut out);
-        let text = String::from_utf8(out).unwrap();
-        (code, text.lines().map(String::from).collect())
-    }
-
-    #[test]
-    fn reads_the_system_again_before_the_change() {
-        let recorder = Recorder::default();
-        let request = request(Mode::Execute, Action::Install, "7.3.0-16-generic");
-        // Another program installed this kernel after the first reading.
-        let (code, lines) = run_with_changing_system(
-            &request,
-            &recorder,
-            vec![facts(&[RUNNING]), facts(&[RUNNING, "7.3.0-16-generic"])],
-        );
-        assert_eq!(code, exit::REFUSED);
-        assert_eq!(lines, ["block already-installed", "result refused"]);
-        assert!(recorder.done.borrow().is_empty());
-    }
-
-    #[test]
-    fn stops_if_the_system_cannot_be_read_the_second_time() {
-        let recorder = Recorder::default();
-        let request = request(Mode::Execute, Action::Install, "7.3.0-16-generic");
-        let error = BackendError::Parse("odd".to_string());
-        let (code, lines) =
-            run_with_changing_system(&request, &recorder, vec![facts(&[RUNNING]), Err(error)]);
-        assert_eq!(code, exit::FAILED);
-        assert_eq!(lines, ["result failed unexpected output: odd"]);
-        assert!(recorder.done.borrow().is_empty());
-    }
-
-    #[test]
-    fn a_check_reads_the_system_once() {
-        let recorder = Recorder::default();
-        let request = request(Mode::Check, Action::Install, "7.3.0-16-generic");
-        // A second reading would see the kernel installed, and block.
-        let (code, _) = run_with_changing_system(
-            &request,
-            &recorder,
-            vec![facts(&[RUNNING]), facts(&[RUNNING, "7.3.0-16-generic"])],
-        );
-        assert_eq!(code, exit::OK);
-    }
-
     /// Runs a request against a backend that says an installation takes `size`.
     fn run_with_size(
         request: &Request,
@@ -559,7 +478,7 @@ mod tests {
     #[test]
     fn passes_on_what_the_package_manager_prints() {
         let request = request(Mode::Execute, Action::Install, "7.3.0-16-generic");
-        let (code, lines) = run_with_changing_system(&request, &Chatty, vec![facts(&[RUNNING])]);
+        let (code, lines) = run(&request, &Chatty, facts(&[RUNNING]));
         assert_eq!(code, exit::OK);
         // Each line is a log line, and one that looks like a result stays a log line.
         assert_eq!(
@@ -592,7 +511,7 @@ mod tests {
             record: &record,
         };
         let request = request(Mode::Execute, Action::Install, "7.3.0-16-generic");
-        let (code, _) = run_with_changing_system(&request, &logged, vec![facts(&[RUNNING])]);
+        let (code, _) = run(&request, &logged, facts(&[RUNNING]));
         assert_eq!(code, exit::OK);
     }
 
@@ -611,7 +530,7 @@ mod tests {
             record: &record,
         };
         let request = request(Mode::Execute, Action::Install, "7.3.0-16-generic");
-        let (code, _) = run_with_changing_system(&request, &logged, vec![facts(&[RUNNING])]);
+        let (code, _) = run(&request, &logged, facts(&[RUNNING]));
         assert_eq!(code, exit::OK);
         assert_eq!(
             *lines.borrow(),
@@ -629,7 +548,7 @@ mod tests {
             record: &record,
         };
         let request = request(Mode::Execute, Action::Install, "7.3.0-16-generic");
-        let (code, lines) = run_with_changing_system(&request, &logged, vec![facts(&[RUNNING])]);
+        let (code, lines) = run(&request, &logged, facts(&[RUNNING]));
         assert_eq!(code, exit::FAILED);
         assert_eq!(lines, ["result failed could not write the log: disk full"]);
         assert!(recorder.done.borrow().is_empty());

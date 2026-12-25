@@ -7,50 +7,53 @@ use crate::apt::{to_install, to_remove, APT_GET, DPKG_QUERY};
 use crate::{CommandRunner, SystemRunner};
 
 /// Options for every change. Nothing may ask a question, as nobody can answer, and an
-/// old configuration file is kept instead of replaced. Another `apt` that holds the lock
-/// is waited for, and not an error at once.
-const COMMON: [&str; 6] = [
+/// old configuration file is kept instead of replaced. Without an own terminal, `dpkg`
+/// stays in the process group of `apt-get`, and is stopped with it after a timeout.
+const COMMON: [&str; 7] = [
     "-y",
     "-o",
     "Dpkg::Options::=--force-confdef",
     "-o",
     "Dpkg::Options::=--force-confold",
     "-o",
+    "Dpkg::Use-Pty=0",
 ];
-const LOCK_WAIT: &str = "DPkg::Lock::Timeout=120";
+/// Another `apt` that is running is waited for, and not an error at once.
+const WAIT: &str = "DPkg::Lock::Timeout=120";
+const DO_NOT_WAIT: &str = "DPkg::Lock::Timeout=0";
 
 /// `apt-get` arguments. The packages come after `--`, so that no name can be an option.
 fn arguments<'a>(before: &[&'a str], packages: &'a [String]) -> Vec<&'a str> {
     let mut args: Vec<&str> = before.to_vec();
     args.extend(COMMON);
-    args.push(LOCK_WAIT);
     args.push("--");
     args.extend(packages.iter().map(String::as_str));
     args
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct AptChanger<R = SystemRunner> {
     runner: R,
+    /// The running kernel, as `uname -r` prints it.
+    release: String,
 }
 
 impl<R: CommandRunner> AptChanger<R> {
-    pub fn new(runner: R) -> Self {
-        Self { runner }
+    pub fn new(runner: R, release: &str) -> Self {
+        Self {
+            runner,
+            release: release.to_string(),
+        }
     }
 
     /// Installs the kernel with what it depends on, and with the packages that the running
-    /// kernel, with `release`, has too. `progress` gets each line `apt-get` prints.
+    /// kernel has too. `progress` gets each line `apt-get` prints.
     ///
     /// `--no-remove` makes `apt-get` give up instead of removing other packages.
-    pub fn install(
-        &self,
-        kernel: &Kernel,
-        release: &str,
-        progress: &mut dyn FnMut(&str),
-    ) -> Result<(), String> {
-        let packages = to_install(&self.runner, kernel, release).map_err(|e| e.to_string())?;
-        let args = arguments(&["install", "--no-remove"], &packages);
+    pub fn install(&self, kernel: &Kernel, progress: &mut dyn FnMut(&str)) -> Result<(), String> {
+        let packages =
+            to_install(&self.runner, kernel, &self.release).map_err(|e| e.to_string())?;
+        let args = arguments(&["install", "--no-remove", "-o", WAIT], &packages);
         self.run(&args, progress)?;
         self.require_state(&kernel.package, true)
     }
@@ -58,7 +61,12 @@ impl<R: CommandRunner> AptChanger<R> {
     /// Removes the kernel and the packages that belong only to it: its modules, its
     /// headers and so on. Before that, `apt-get` simulates it, and nothing happens if it
     /// would remove anything else.
+    ///
+    /// No option makes `purge` refuse other packages, so the simulation must still be true
+    /// when it runs. That is why another `apt` is waited for before the simulation, and
+    /// not after it.
     pub fn remove(&self, kernel: &Kernel, progress: &mut dyn FnMut(&str)) -> Result<(), String> {
+        self.run(&["check", "-o", WAIT], progress)?;
         let removal = to_remove(&self.runner, kernel).map_err(|e| e.to_string())?;
         if !removal.own.contains(&kernel.package) {
             return Err("that kernel is not installed".to_string());
@@ -70,7 +78,7 @@ impl<R: CommandRunner> AptChanger<R> {
             ));
         }
 
-        let args = arguments(&["purge"], &removal.own);
+        let args = arguments(&["purge", "-o", DO_NOT_WAIT], &removal.own);
         self.run(&args, progress)?;
         self.require_state(&kernel.package, false)
     }
@@ -78,7 +86,7 @@ impl<R: CommandRunner> AptChanger<R> {
     fn run(&self, args: &[&str], progress: &mut dyn FnMut(&str)) -> Result<(), String> {
         match self.runner.run_streaming(APT_GET, args, progress) {
             Ok(true) => Ok(()),
-            Ok(false) => Err("apt-get failed, see the log".to_string()),
+            Ok(false) => Err("apt-get failed".to_string()),
             Err(error) => Err(error.to_string()),
         }
     }
@@ -181,7 +189,7 @@ mod tests {
             let calls = self.calls.borrow();
             calls
                 .iter()
-                .filter(|call| call.starts_with("apt-get") && !call.contains(" -s "))
+                .filter(|call| call.starts_with("apt-get install") || call.contains(" purge -o "))
                 .cloned()
                 .collect()
         }
@@ -220,9 +228,9 @@ mod tests {
     fn installs_with_safe_options() {
         let system = FakeSystem::new("");
         let mut log = Vec::new();
-        let changer = AptChanger::new(&system);
+        let changer = AptChanger::new(&system, RUNNING);
         changer
-            .install(&kernel("7.3.0-11-generic"), RUNNING, &mut |line| {
+            .install(&kernel("7.3.0-11-generic"), &mut |line| {
                 log.push(line.to_string())
             })
             .unwrap();
@@ -231,9 +239,11 @@ mod tests {
         assert_eq!(calls.len(), 1);
         let call = &calls[0];
         assert!(
-            call.starts_with("apt-get install --no-remove -y "),
+            call.starts_with("apt-get install --no-remove -o DPkg::Lock::Timeout=120 -y "),
             "{call}"
         );
+        // Or a timeout would not stop `dpkg`.
+        assert!(call.contains("Dpkg::Use-Pty=0"));
         // Nothing can ask a question, and the package cannot be taken for an option.
         assert!(call.contains("Dpkg::Options::=--force-confold"));
         assert!(call.ends_with(" -- linux-image-7.3.0-11-generic"), "{call}");
@@ -255,8 +265,8 @@ mod tests {
         system.policy = "linux-modules-extra-7.3.0-11-generic:\n        500 http://archive main\n\
                          linux-headers-7.3.0-11-generic:\n        500 http://archive main\n"
             .to_string();
-        AptChanger::new(&system)
-            .install(&kernel("7.3.0-11-generic"), RUNNING, &mut |_| {})
+        AptChanger::new(&system, RUNNING)
+            .install(&kernel("7.3.0-11-generic"), &mut |_| {})
             .unwrap();
 
         // Only the packages of the kernel itself that are really installed count.
@@ -279,8 +289,8 @@ mod tests {
     fn an_installation_that_fails_is_an_error() {
         let mut system = FakeSystem::new("");
         system.apt_succeeds = false;
-        let error = AptChanger::new(&system)
-            .install(&kernel("7.3.0-11-generic"), RUNNING, &mut |_| {})
+        let error = AptChanger::new(&system, RUNNING)
+            .install(&kernel("7.3.0-11-generic"), &mut |_| {})
             .unwrap_err();
         assert!(error.contains("apt-get failed"), "{error}");
     }
@@ -290,8 +300,8 @@ mod tests {
         // `apt-get` exited well, but the package is not there.
         let mut system = FakeSystem::new("");
         system.status = Some("config-files");
-        let error = AptChanger::new(&system)
-            .install(&kernel("7.3.0-11-generic"), RUNNING, &mut |_| {})
+        let error = AptChanger::new(&system, RUNNING)
+            .install(&kernel("7.3.0-11-generic"), &mut |_| {})
             .unwrap_err();
         assert!(error.contains("is not installed"), "{error}");
     }
@@ -318,14 +328,17 @@ linux-headers-7.3.0-9-gcp\tnot-installed
                              Purg linux-modules-7.3.0-9-generic [7.3.0-9.9]\n"
             .to_string();
         system.status = None;
-        AptChanger::new(&system)
+        AptChanger::new(&system, RUNNING)
             .remove(&kernel("7.3.0-9-generic"), &mut |_| {})
             .unwrap();
 
         let calls = system.real_calls();
         assert_eq!(calls.len(), 1);
         let call = &calls[0];
-        assert!(call.starts_with("apt-get purge -y "), "{call}");
+        assert!(
+            call.starts_with("apt-get purge -o DPkg::Lock::Timeout=0 -y "),
+            "{call}"
+        );
         // This kernel only: not the other ones, the metapackage or the shared headers.
         assert!(
             call.ends_with(
@@ -341,7 +354,7 @@ linux-headers-7.3.0-9-gcp\tnot-installed
         // `7.3.0-9` must not take `7.3.0-19`.
         let mut system = FakeSystem::new(LISTING);
         system.status = None;
-        AptChanger::new(&system)
+        AptChanger::new(&system, RUNNING)
             .remove(&kernel("7.3.0-9-generic"), &mut |_| {})
             .unwrap();
         let calls = system.real_calls();
@@ -356,7 +369,7 @@ linux-headers-7.3.0-9-gcp\tnot-installed
                              Remv linux-image-generic [7.3.0.19.19]\n\
                              Remv linux-generic [7.3.0.19.19]\n"
             .to_string();
-        let error = AptChanger::new(&system)
+        let error = AptChanger::new(&system, RUNNING)
             .remove(&kernel("7.3.0-19-generic"), &mut |_| {})
             .unwrap_err();
         assert!(
@@ -371,7 +384,7 @@ linux-headers-7.3.0-9-gcp\tnot-installed
     #[test]
     fn refuses_to_remove_a_kernel_that_is_not_installed() {
         let system = FakeSystem::new(LISTING);
-        let error = AptChanger::new(&system)
+        let error = AptChanger::new(&system, RUNNING)
             .remove(&kernel("7.3.0-8-generic"), &mut |_| {})
             .unwrap_err();
         assert_eq!(error, "that kernel is not installed");
@@ -382,17 +395,17 @@ linux-headers-7.3.0-9-gcp\tnot-installed
     fn a_removal_that_did_not_happen_is_an_error() {
         let system = FakeSystem::new(LISTING);
         // dpkg still says it is installed.
-        let error = AptChanger::new(&system)
+        let error = AptChanger::new(&system, RUNNING)
             .remove(&kernel("7.3.0-9-generic"), &mut |_| {})
             .unwrap_err();
         assert!(error.contains("still installed"), "{error}");
     }
 
     #[test]
-    fn the_simulation_comes_before_the_real_removal() {
+    fn the_simulation_comes_between_waiting_and_the_real_removal() {
         let mut system = FakeSystem::new(LISTING);
         system.status = None;
-        AptChanger::new(&system)
+        AptChanger::new(&system, RUNNING)
             .remove(&kernel("7.3.0-9-generic"), &mut |_| {})
             .unwrap();
         let calls = system.calls.borrow();
@@ -400,11 +413,12 @@ linux-headers-7.3.0-9-gcp\tnot-installed
             .into_iter()
             .map(|call| call.split(' ').take(2).collect::<Vec<_>>())
             .map(|words| match words[..] {
+                ["apt-get", "check"] => "wait",
                 ["apt-get", "-s"] => "simulate",
                 ["apt-get", _] => "real",
                 _ => "query",
             })
             .collect();
-        assert_eq!(kinds, ["query", "simulate", "real", "query"]);
+        assert_eq!(kinds, ["wait", "query", "simulate", "real", "query"]);
     }
 }

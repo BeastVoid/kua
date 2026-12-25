@@ -7,7 +7,6 @@
 //! Usage: `kua-helper [check] <install|remove> <package>`.
 //! `check` only reports what the safety checks say, and needs no root.
 
-mod apt_executor;
 mod journal;
 mod lock;
 mod request;
@@ -15,20 +14,50 @@ mod service;
 
 use std::io::Write;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use kua_backends::{gather_facts, AptBackend, SystemRunner};
-use kua_core::protocol::{exit, Message};
-use kua_core::{Family, Unsupported};
+use kua_backends::{gather_facts, AptBackend, AptChanger, SystemRunner};
+use kua_core::protocol::{exit, Action, Message};
+use kua_core::{Family, Kernel, Unsupported};
 
-use crate::apt_executor::AptExecutor;
 use crate::journal::Journal;
-use crate::lock::{Lock, LockError};
 use crate::request::{arguments, Mode, Request, USAGE};
-use crate::service::{handle, Logged, Services};
+use crate::service::{handle, Executor, Logged, Services};
 
 const LOG_FILE: &str = "/var/log/kua/helper.log";
 const LOCK_FILE: &str = "/run/kua-helper.lock";
+
+/// An installation downloads and builds an initramfs, and can wait for another `apt`.
+/// Stopping `apt-get` in the middle can leave a package half installed, so this is only
+/// a limit for a command that is stuck.
+const CHANGE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+impl Executor for AptChanger {
+    fn run(
+        &self,
+        action: Action,
+        kernel: &Kernel,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<(), String> {
+        match action {
+            Action::Install => self.install(kernel, progress),
+            Action::Remove => self.remove(kernel, progress),
+        }
+    }
+}
+
+/// Lets a change go on when the app or its terminal is gone, as stopping it halfway can
+/// leave a kernel that does not start.
+#[cfg(unix)]
+fn detach() {
+    // Ctrl+C in the terminal of the app reaches every process of that session. This fails
+    // for the first process of a session or group, which already has its own.
+    let _ = rustix::process::setsid();
+    // `pkexec` asks to be ended when the app ends, and the helper takes its place.
+    let _ = rustix::process::set_parent_process_death_signal(None);
+}
+#[cfg(not(unix))]
+fn detach() {}
 
 /// The effective user id from the contents of `/proc/self/status`.
 fn effective_uid(status: &str) -> Option<u32> {
@@ -76,12 +105,10 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
 
     // Only one change at a time, whoever asks.
     let _lock = if request.mode == Mode::Execute {
-        match Lock::acquire(Path::new(LOCK_FILE), &lock::is_helper) {
-            Ok(lock) => Some(lock),
-            Err(LockError::Busy(_)) => {
-                return fail(exit::BUSY, "another change is running");
-            }
-            Err(LockError::Io(error)) => return fail(exit::FAILED, &error),
+        match lock::acquire(Path::new(LOCK_FILE)) {
+            Ok(Some(lock)) => Some(lock),
+            Ok(None) => return fail(exit::BUSY, "another change is running"),
+            Err(error) => return fail(exit::FAILED, &format!("could not lock: {error}")),
         }
     } else {
         None
@@ -93,7 +120,7 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
     let journal = Journal::new(Path::new(LOG_FILE), invoker);
     let record = |text: &str| journal.record(now(), text);
     // A change is only made after its first log line is written.
-    let apt = AptExecutor::new(&system.kernel);
+    let apt = AptChanger::new(runner.with_timeout(CHANGE_TIMEOUT), &system.kernel);
     let executor = Logged {
         inner: &apt,
         record: &record,
@@ -140,6 +167,9 @@ fn main() {
         == Some(0);
     if request.mode == Mode::Execute && !is_root {
         std::process::exit(fail(exit::NOT_ROOT, "changes need root, use pkexec"));
+    }
+    if request.mode == Mode::Execute {
+        detach();
     }
 
     std::process::exit(run(&request, invoker));

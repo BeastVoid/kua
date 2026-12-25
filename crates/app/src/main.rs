@@ -12,7 +12,7 @@ use kua_core::{Family, Problem, System, Unsupported};
 use slint::{ModelRc, VecModel};
 
 use crate::catalog::{Catalog, Row};
-use crate::change::{format_bytes, place, progress_line, Review};
+use crate::change::{format_bytes, output_path, place, progress_line, save_output, Review};
 
 slint::include_modules!();
 
@@ -182,8 +182,24 @@ fn show_review(window: &MainWindow, review: &Review) {
 }
 
 /// Shows how a change ended, or why it could not start. The window only has short
-/// translated texts, so the helper's own words go to the terminal and the log.
-fn finish(window: &MainWindow, outcome: Outcome) {
+/// translated texts, so `output`, what the package manager printed, goes to a file.
+fn finish(window: &MainWindow, outcome: Outcome, mut output: Vec<String>) {
+    if let Outcome::Failed(reason) = &outcome {
+        output.push(format!("The change failed: {reason}"));
+    }
+    if matches!(outcome, Outcome::Done | Outcome::Failed(_)) {
+        let path = output_path(|name| std::env::var(name).ok());
+        let saved = path.filter(|path| match save_output(path, &output) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("Could not write {}: {error}", path.display());
+                false
+            }
+        });
+        let text = saved.map(|path| path.display().to_string());
+        window.set_output_path(text.unwrap_or_default().into());
+    }
+
     let ending = match outcome {
         Outcome::Done => Ending::Done,
         Outcome::Cancelled => Ending::Cancelled,
@@ -230,7 +246,7 @@ fn start_check(window: &MainWindow, pending: Pending, version: String) {
             match outcome {
                 Outcome::Done => window.set_step(Step::Confirm),
                 Outcome::Refused => window.set_step(Step::Blocked),
-                other => finish(&window, other),
+                other => finish(&window, other, Vec::new()),
             }
         });
     });
@@ -244,6 +260,7 @@ fn start_change(window: &MainWindow, pending: Pending) {
     let window = window.as_weak();
     std::thread::spawn(move || {
         let mut review = Review::default();
+        let mut output = Vec::new();
         let progress = window.clone();
         let outcome =
             HelperClient::default().execute(pending.action, &pending.package, &mut |message| {
@@ -253,6 +270,7 @@ fn start_change(window: &MainWindow, pending: Pending) {
                 };
                 if let Some(line) = progress_line(text) {
                     let line = line.to_string();
+                    output.push(line.clone());
                     let _ = progress.upgrade_in_event_loop(move |window| {
                         window.set_progress_line(line.into());
                     });
@@ -264,7 +282,7 @@ fn start_change(window: &MainWindow, pending: Pending) {
                 show_review(&window, &review);
                 window.set_step(Step::Blocked);
             }
-            other => finish(&window, other),
+            other => finish(&window, other, output),
         });
     });
 }
@@ -306,6 +324,10 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(window) = window.upgrade() else {
                 return;
             };
+            // One change at a time, however the request got here.
+            if window.get_step() != Step::Idle {
+                return;
+            }
             let request = Pending {
                 action: if install {
                     Action::Install
