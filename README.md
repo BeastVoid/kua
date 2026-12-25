@@ -35,25 +35,27 @@ Virtual machines work.
 ## Download
 
 Get the latest version from the [GitHub Releases page](https://github.com/BeastVoid/kua/releases).
-It works on x86_64 systems such as Ubuntu 22.04, Linux Mint 21, Debian 12 and later versions.
+It works on x86_64 systems such as Ubuntu 22.04, Linux Mint 21, Debian 12, Fedora 45 and later
+versions.
 Versions below 1.0 are pre-releases.
 
 ### Package (recommended)
 
-1. Download the file that ends in `.deb`.
+1. Download the file that ends in `.deb`, or in `.rpm` for Fedora.
 2. Open it with a double click and install it. If that does not work, or the installer closes
    without installing KUA, open a terminal in the download folder and run
-   `sudo apt install ./KUA-*-x86_64.deb`.
+   `sudo apt install ./KUA-*-x86_64.deb`, or `sudo dnf install ./KUA-*-x86_64.rpm` for Fedora.
 3. Open KUA from the applications menu.
 
 To update KUA, install the package of the new version in the same way. To remove it, run
 `sudo apt remove kua`, or `sudo apt purge kua` to also delete the log of the changes and
-[the default kernel](#default-kernel) you chose.
+[the default kernel](#default-kernel) you chose. On Fedora, run `sudo dnf remove kua`, which keeps
+the log in `/var/log/kua`.
 
 ### Archive
 
 The `.tar.gz` file has the same programs, to use KUA without installing a package. It needs
-`libfontconfig1` and `pkexec`, which most desktop systems have.
+`libfontconfig1` (`fontconfig` on Fedora) and `pkexec`, which most desktop systems have.
 
 ```sh
 tar -xzf KUA-*-x86_64.tar.gz
@@ -126,7 +128,8 @@ asks for your password only when a change needs it.
 Run the tests with `cargo test --workspace`.
 
 `sh contrib/release/make.sh` builds the release files in an Ubuntu 22.04 container and tests them
-in clean Ubuntu 22.04 and Debian 12 ones. It needs `podman` or `docker`, and writes to `target/dist`.
+in clean Ubuntu 22.04, Debian 12 and Fedora 45 ones. It needs `podman` or `docker`, and writes to
+`target/dist`.
 
 ### The helper
 
