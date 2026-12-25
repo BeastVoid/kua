@@ -11,6 +11,5 @@ mod helper_client;
 pub use apt::AptBackend;
 pub use apt_change::AptChanger;
 pub use command::{CommandOutput, CommandRunner, SystemRunner};
-pub use disk::{boot_files, disk_space};
-pub use facts::gather_facts;
+pub use facts::{gather_facts, is_root};
 pub use helper_client::{HelperClient, Outcome};

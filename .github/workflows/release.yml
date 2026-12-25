@@ -56,6 +56,9 @@ jobs:
 
       - name: Build and test the archive
         if: steps.version.outputs.build == 'true'
+        env:
+          # CI runs them on pull requests already. A release never skips them.
+          KUA_SKIP_TESTS: ${{ github.event_name == 'pull_request' && '1' || '' }}
         run: sh contrib/release/make.sh dist
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

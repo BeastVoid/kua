@@ -182,7 +182,7 @@ fn find_kernel(
 mod tests {
     use std::cell::RefCell;
 
-    use kua_core::{DiskSpace, Family, KernelVersion};
+    use kua_core::{DiskSpace, KernelVersion};
 
     use super::*;
 
@@ -221,10 +221,6 @@ mod tests {
                 .filter(|_| needed)
                 .map(|name| name.to_string())
                 .collect())
-        }
-
-        fn family(&self) -> Family {
-            Family::Apt
         }
 
         fn installed(&self) -> Result<Vec<Kernel>, BackendError> {

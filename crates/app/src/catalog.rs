@@ -79,7 +79,7 @@ impl Catalog {
 
 #[cfg(test)]
 mod tests {
-    use kua_core::{Family, KernelVersion};
+    use kua_core::KernelVersion;
 
     use super::*;
 
@@ -100,10 +100,6 @@ mod tests {
     }
 
     impl Backend for FakeBackend {
-        fn family(&self) -> Family {
-            Family::Apt
-        }
-
         fn installed(&self) -> Result<Vec<Kernel>, BackendError> {
             Ok(kernels(self.installed))
         }

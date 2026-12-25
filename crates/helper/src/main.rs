@@ -16,7 +16,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use kua_backends::{gather_facts, AptBackend, AptChanger, SystemRunner};
+use kua_backends::{gather_facts, is_root, AptBackend, AptChanger, SystemRunner};
 use kua_core::protocol::{exit, Action, Message};
 use kua_core::{Family, Kernel, Unsupported};
 
@@ -58,12 +58,6 @@ fn detach() {
 }
 #[cfg(not(unix))]
 fn detach() {}
-
-/// The effective user id from the contents of `/proc/self/status`.
-fn effective_uid(status: &str) -> Option<u32> {
-    let line = status.lines().find_map(|line| line.strip_prefix("Uid:"))?;
-    line.split_whitespace().nth(1)?.parse().ok()
-}
 
 /// Nothing from the environment of the caller is passed on.
 fn clean_environment() {
@@ -161,11 +155,7 @@ fn main() {
             }
         };
 
-    let is_root = std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|status| effective_uid(&status))
-        == Some(0);
-    if request.mode == Mode::Execute && !is_root {
+    if request.mode == Mode::Execute && !is_root() {
         std::process::exit(fail(exit::NOT_ROOT, "changes need root, use pkexec"));
     }
     if request.mode == Mode::Execute {
@@ -173,18 +163,4 @@ fn main() {
     }
 
     std::process::exit(run(&request, invoker));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_the_effective_user() {
-        let status = "Name:\tkua-helper\nUid:\t1000\t0\t0\t0\nGid:\t1000\t1000\t1000\t1000\n";
-        assert_eq!(effective_uid(status), Some(0));
-        assert_eq!(effective_uid("Uid:\t1000\t1000\t1000\t1000"), Some(1000));
-        assert_eq!(effective_uid("Name:\tkua"), None);
-        assert_eq!(effective_uid("Uid:\tx"), None);
-    }
 }
