@@ -182,6 +182,8 @@ pub enum Problem {
     NoFallback,
     /// Warns: the kernel is of another flavour than the running one.
     OtherFlavour,
+    /// Warns: these installed packages would be upgraded too. They are separated by commas.
+    Upgrades(String),
     /// Warns: the free space could not be read.
     SpaceUnknown,
 }

@@ -8,6 +8,8 @@ use kua_core::InstallSize;
 pub struct Plan {
     /// Packages that would be installed or upgraded.
     pub install: Vec<String>,
+    /// Those of `install` that are installed already, in an older version.
+    pub upgrade: Vec<String>,
     /// Packages that would be removed or purged.
     pub remove: Vec<String>,
 }
@@ -18,7 +20,13 @@ impl Plan {
         for line in output.lines() {
             let mut words = line.split_whitespace();
             match (words.next(), words.next()) {
-                (Some("Inst"), Some(name)) => plan.install.push(name.to_string()),
+                (Some("Inst"), Some(name)) => {
+                    plan.install.push(name.to_string());
+                    // The installed version comes in brackets, before the new one.
+                    if words.next().is_some_and(|word| word.starts_with('[')) {
+                        plan.upgrade.push(name.to_string());
+                    }
+                }
                 (Some("Remv" | "Purg"), Some(name)) => plan.remove.push(name.to_string()),
                 _ => {}
             }
@@ -74,7 +82,22 @@ Conf linux-image-7.3.0-11-generic (7.3.0-11.12 Ubuntu:26.10/stonking-updates [am
                 "linux-image-7.3.0-11-generic"
             ]
         );
+        assert!(plan.upgrade.is_empty());
         assert!(plan.remove.is_empty());
+    }
+
+    #[test]
+    fn tells_upgrades_from_new_packages() {
+        // From LMDE 7, for a kernel of `trixie-backports`.
+        let plan = Plan::parse(
+            "Inst linux-base [4.12.1] (4.17~bpo13+1 Debian Backports:stable-backports [all])\n\
+             Inst linux-image-7.3.8+deb13-amd64 (7.3.8-1~bpo13+1 Debian Backports:stable-backports [amd64])\n",
+        );
+        assert_eq!(
+            plan.install,
+            ["linux-base", "linux-image-7.3.8+deb13-amd64"]
+        );
+        assert_eq!(plan.upgrade, ["linux-base"]);
     }
 
     #[test]

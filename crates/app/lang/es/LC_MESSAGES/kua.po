@@ -200,5 +200,8 @@ msgstr "Solo quedaría un kernel, así que no habría alternativa si no arranca.
 msgid "This kernel is of another flavour than the running one."
 msgstr "Este kernel es de otra variante que el que está en uso."
 
+msgid "These installed packages will be upgraded too: {}."
+msgstr "También se actualizarán estos paquetes instalados: {}."
+
 msgid "The free space could not be checked."
 msgstr "No se pudo comprobar el espacio libre."
