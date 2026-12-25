@@ -1,0 +1,204 @@
+# Spanish translation of KUA.
+msgid ""
+msgstr ""
+"Project-Id-Version: kua\n"
+"Language: es\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "KUA - Kernel Upgrade App"
+msgstr "KUA"
+
+msgid "Kernel Upgrade App {}"
+msgstr "KUA {}"
+
+msgid "Unsupported system"
+msgstr "Sistema no compatible"
+
+msgid "KUA will not change anything: {}."
+msgstr "KUA no modificará nada: {}."
+
+msgid "WSL uses a kernel managed by Windows"
+msgstr "WSL usa un kernel gestionado por Windows"
+
+msgid "containers use the kernel of the host"
+msgstr "los contenedores usan el kernel del anfitrión"
+
+msgid "immutable distros are not supported"
+msgstr "las distribuciones inmutables no son compatibles"
+
+msgid "only x86 and x86_64 are supported"
+msgstr "solo se admiten x86 y x86_64"
+
+msgid "only apt, dnf and pacman distros are supported"
+msgstr "solo se admiten distribuciones con apt, dnf o pacman"
+
+msgid "Distro"
+msgstr "Distribución"
+
+msgid "Running kernel"
+msgstr "Kernel en uso"
+
+msgid "Architecture"
+msgstr "Arquitectura"
+
+msgid "Package manager"
+msgstr "Gestor de paquetes"
+
+msgid "Unknown"
+msgstr "Desconocido"
+
+msgid "Not supported"
+msgstr "No compatible"
+
+msgid "Loading kernels..."
+msgstr "Cargando kernels..."
+
+msgid "Listing kernels with {} is not available yet."
+msgstr "Todavía no se pueden listar kernels con {}."
+
+msgid "Could not list the kernels. Check that {} works."
+msgstr "No se pudieron listar los kernels. Comprueba que {} funcione."
+
+msgid "Running as root"
+msgstr "Ejecutando como root"
+
+msgid "Run KUA as a normal user. It asks for the password only when a change needs it."
+msgstr "Ejecuta KUA como usuario normal. Pide la contraseña solo cuando un cambio la necesita."
+
+msgid "The KUA helper is not installed. See the README to install it."
+msgstr "El ayudante de KUA no está instalado. Mira el README para instalarlo."
+
+msgid "See {} for details."
+msgstr "Mira {} para más detalles."
+
+msgid "Start KUA in a terminal to see the reason."
+msgstr "Inicia KUA en una terminal para ver el motivo."
+
+msgid "Installed"
+msgstr "Instalados"
+
+msgid "Available"
+msgstr "Disponibles"
+
+msgid "Show all flavours"
+msgstr "Mostrar todas las variantes"
+
+msgid "No new kernels are available."
+msgstr "No hay kernels nuevos disponibles."
+
+msgid "RC"
+msgstr "RC"
+
+msgid "Running"
+msgstr "En uso"
+
+msgid "Older"
+msgstr "Anterior"
+
+msgid "Install"
+msgstr "Instalar"
+
+msgid "Remove"
+msgstr "Eliminar"
+
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgid "Close"
+msgstr "Cerrar"
+
+msgid "Checking..."
+msgstr "Comprobando..."
+
+msgid "Asking the system if the change is safe."
+msgstr "Preguntando al sistema si el cambio es seguro."
+
+msgid "Install this kernel?"
+msgstr "¿Instalar este kernel?"
+
+msgid "Remove this kernel?"
+msgstr "¿Eliminar este kernel?"
+
+msgid "This change is blocked"
+msgstr "Este cambio está bloqueado"
+
+msgid "Installing..."
+msgstr "Instalando..."
+
+msgid "Removing..."
+msgstr "Eliminando..."
+
+msgid "Kernel installed"
+msgstr "Kernel instalado"
+
+msgid "Kernel removed"
+msgstr "Kernel eliminado"
+
+msgid "Cancelled"
+msgstr "Cancelado"
+
+msgid "Not allowed"
+msgstr "No permitido"
+
+msgid "Busy"
+msgstr "Ocupado"
+
+msgid "The change failed"
+msgstr "El cambio falló"
+
+msgid "{} to download, {} of disk space."
+msgstr "{} por descargar, {} de espacio en disco."
+
+msgid "You will be asked for your password."
+msgstr "Se te pedirá la contraseña."
+
+msgid "Do not turn off the computer."
+msgstr "No apagues el equipo."
+
+msgid "Restart the computer to use it. If another kernel starts, choose this one in the advanced options of the boot menu."
+msgstr "Reinicia el equipo para usarlo. Si arranca otro kernel, elige este en las opciones avanzadas del menú de arranque."
+
+msgid "Other packages need this kernel: {}. They usually need the newest one."
+msgstr "Otros paquetes necesitan este kernel: {}. Suelen necesitar el más nuevo."
+
+msgid "The package manager cannot install this kernel and the packages it needs."
+msgstr "El gestor de paquetes no puede instalar este kernel y los paquetes que necesita."
+
+msgid "The kernel was removed."
+msgstr "Se eliminó el kernel."
+
+msgid "The password window was closed. Nothing was changed."
+msgstr "Se cerró la ventana de la contraseña. No se cambió nada."
+
+msgid "You are not allowed to change the system, or the password was wrong."
+msgstr "No tienes permiso para cambiar el sistema, o la contraseña era incorrecta."
+
+msgid "Another change is running. Try again when it ends."
+msgstr "Hay otro cambio en curso. Inténtalo de nuevo cuando termine."
+
+msgid "The running kernel cannot be removed."
+msgstr "No se puede eliminar el kernel en uso."
+
+msgid "This kernel is not installed."
+msgstr "Este kernel no está instalado."
+
+msgid "This would remove the last installed kernel."
+msgstr "Esto eliminaría el último kernel instalado."
+
+msgid "This version is already installed."
+msgstr "Esta versión ya está instalada."
+
+msgid "{} has {} free, but {} are needed."
+msgstr "{} tiene {} libres, pero se necesitan {}."
+
+msgid "Only one kernel would be left, so there would be no fallback if it fails to start."
+msgstr "Solo quedaría un kernel, así que no habría alternativa si no arranca."
+
+msgid "This kernel is of another flavour than the running one."
+msgstr "Este kernel es de otra variante que el que está en uso."
+
+msgid "The free space could not be checked."
+msgstr "No se pudo comprobar el espacio libre."

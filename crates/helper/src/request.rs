@@ -1,0 +1,175 @@
+//! What the helper accepts. Everything else is refused.
+
+use std::ffi::OsString;
+use std::fmt;
+
+use kua_core::protocol::Action;
+
+pub const USAGE: &str = "usage: kua-helper [check] <install|remove> <package>";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Only reports what the safety checks say. Needs no root.
+    Check,
+    /// Changes the system. Needs root.
+    Execute,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub mode: Mode,
+    pub action: Action,
+    pub package: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidRequest(pub String);
+
+impl fmt::Display for InvalidRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The arguments as text. An argument that is not valid UTF-8 cannot name a kernel
+/// package, and is a bad request, not a crash.
+pub fn arguments(args: impl Iterator<Item = OsString>) -> Result<Vec<String>, InvalidRequest> {
+    args.map(|arg| {
+        arg.into_string()
+            .map_err(|_| InvalidRequest("arguments must be valid text".to_string()))
+    })
+    .collect()
+}
+
+impl Request {
+    /// Parses the arguments after the program name.
+    pub fn parse(args: &[String]) -> Result<Self, InvalidRequest> {
+        let (mode, rest) = match args {
+            [first, rest @ ..] if first == "check" => (Mode::Check, rest),
+            _ => (Mode::Execute, args),
+        };
+        let [action, package] = rest else {
+            return Err(InvalidRequest("wrong number of arguments".to_string()));
+        };
+        let action = action
+            .parse()
+            .map_err(|()| InvalidRequest(format!("unknown operation {action:?}")))?;
+        if !is_kernel_package(package) {
+            return Err(InvalidRequest(format!("not a kernel package: {package:?}")));
+        }
+
+        Ok(Self {
+            mode,
+            action,
+            package: package.clone(),
+        })
+    }
+}
+
+/// Kernel image packages of `apt`, such as `linux-image-7.3.0-15-generic`.
+///
+/// Only a first filter: the package must also be an installed or an offered kernel.
+fn is_kernel_package(name: &str) -> bool {
+    let Some(release) = name.strip_prefix("linux-image-") else {
+        return false;
+    };
+    let release = release.strip_prefix("unsigned-").unwrap_or(release);
+    name.len() <= 120
+        && release.starts_with(|c: char| c.is_ascii_digit())
+        && release
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".+~_-".contains(c))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Request, InvalidRequest> {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        Request::parse(&args)
+    }
+
+    #[test]
+    fn accepts_changes_and_checks() {
+        let request = parse(&["install", "linux-image-7.3.0-16-generic"]).unwrap();
+        assert_eq!(request.mode, Mode::Execute);
+        assert_eq!(request.action, Action::Install);
+
+        let request = parse(&["check", "remove", "linux-image-unsigned-7.3.0-9-generic"]).unwrap();
+        assert_eq!(request.mode, Mode::Check);
+        assert_eq!(request.action, Action::Remove);
+    }
+
+    #[test]
+    fn accepts_real_package_names() {
+        for name in [
+            "linux-image-6.12.9+deb13-amd64",
+            "linux-image-7.3.0-1005-azure-fde",
+            "linux-image-6.19.0-061900rc1-generic",
+            "linux-image-unsigned-7.3.0-9-generic",
+        ] {
+            assert!(parse(&["remove", name]).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn rejects_other_operations() {
+        for action in ["purge", "upgrade", "Install", "", "--help", "check"] {
+            assert!(parse(&[action, "linux-image-7.3.0-9-generic"]).is_err());
+        }
+    }
+
+    #[test]
+    fn reads_arguments_as_text() {
+        let args = ["install", "linux-image-7.3.0-9-generic"].map(OsString::from);
+        assert_eq!(
+            arguments(args.into_iter()).unwrap(),
+            ["install", "linux-image-7.3.0-9-generic"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_arguments_that_are_not_text() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let args = [
+            OsString::from("install"),
+            OsString::from_vec(b"linux-image-\xff\xfe".to_vec()),
+        ];
+        assert!(arguments(args.into_iter()).is_err());
+    }
+
+    #[test]
+    fn rejects_wrong_argument_counts() {
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["install"]).is_err());
+        assert!(parse(&["check"]).is_err());
+        assert!(parse(&["install", "linux-image-7.3.0-9-generic", "extra"]).is_err());
+        assert!(parse(&["check", "check", "install", "linux-image-7.3.0-9-generic"]).is_err());
+    }
+
+    #[test]
+    fn rejects_packages_that_are_not_kernel_images() {
+        for name in [
+            "bash",
+            "linux-image-generic",
+            "linux-image-",
+            "linux-headers-7.3.0-9",
+            "linux-image-unsigned-",
+            "linux-image-7.3.0 -9",
+            "linux-image-7.3.0-9;reboot",
+            "linux-image-7.3.0-9$(id)",
+            "linux-image-7.3.0-9\n",
+            "linux-image-7.3.0-9/../x",
+            "--purge",
+            "-linux-image-7.3.0-9",
+            "linux-image-7.3.0-9*",
+        ] {
+            assert!(parse(&["install", name]).is_err(), "{name:?}");
+        }
+        let long = format!("linux-image-7.{}", "0".repeat(200));
+        assert!(parse(&["install", &long]).is_err());
+    }
+}

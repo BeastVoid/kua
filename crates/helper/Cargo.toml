@@ -1,0 +1,15 @@
+[package]
+name = "kua-helper"
+description = "The part of KUA that runs as root"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+kua-backends = { path = "../backends" }
+kua-core = { path = "../core" }
+
+[target.'cfg(unix)'.dependencies]
+# Process groups and sessions, which the standard library has only in part.
+rustix = { version = "1", features = ["process"] }

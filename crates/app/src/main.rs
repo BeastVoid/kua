@@ -1,0 +1,396 @@
+mod catalog;
+mod change;
+mod language;
+
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+
+use kua_backends::{is_root, AptBackend, HelperClient, Outcome};
+use kua_core::protocol::{Action, Message};
+use kua_core::{Family, Problem, System, Unsupported};
+use slint::{ModelRc, VecModel};
+
+use crate::catalog::{Catalog, Row};
+use crate::change::{format_bytes, output_path, place, progress_line, save_output, Review};
+
+slint::include_modules!();
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The system information to show. Unknown values are empty.
+#[derive(Debug, PartialEq, Eq)]
+struct Summary {
+    distro: String,
+    kernel: String,
+    architecture: String,
+    /// Empty when the system is not supported.
+    package_manager: String,
+    unsupported: Option<Unsupported>,
+}
+
+impl Summary {
+    fn new(system: &System) -> Self {
+        Self {
+            distro: system.os.pretty_name.clone(),
+            kernel: system.kernel.clone(),
+            architecture: system.arch.clone(),
+            package_manager: system.support.map(|f| f.to_string()).unwrap_or_default(),
+            unsupported: system.support.err(),
+        }
+    }
+
+    /// Diagnostic output, which is not translated.
+    fn print(&self) {
+        let or_unknown = |value: &str| {
+            if value.is_empty() {
+                "Unknown".to_string()
+            } else {
+                value.to_string()
+            }
+        };
+        println!("KUA {VERSION}");
+        println!("Distro:          {}", or_unknown(&self.distro));
+        println!("Kernel:          {}", or_unknown(&self.kernel));
+        println!("Architecture:    {}", or_unknown(&self.architecture));
+        match self.unsupported {
+            Some(reason) => println!("Unsupported:     {reason}"),
+            None => println!("Package manager: {}", self.package_manager),
+        }
+    }
+}
+
+fn reason(unsupported: Option<Unsupported>) -> UnsupportedReason {
+    match unsupported {
+        None => UnsupportedReason::None,
+        Some(Unsupported::Wsl) => UnsupportedReason::Wsl,
+        Some(Unsupported::Container) => UnsupportedReason::Container,
+        Some(Unsupported::Immutable) => UnsupportedReason::Immutable,
+        Some(Unsupported::Architecture) => UnsupportedReason::Architecture,
+        Some(Unsupported::Distro) => UnsupportedReason::Distro,
+    }
+}
+
+fn model(rows: Vec<Row>) -> ModelRc<KernelRow> {
+    let rows: Vec<KernelRow> = rows
+        .into_iter()
+        .map(|row| KernelRow {
+            version: row.version.into(),
+            package: row.package.into(),
+            running: row.running,
+            older: row.older,
+            release_candidate: row.release_candidate,
+        })
+        .collect();
+    ModelRc::new(VecModel::from(rows))
+}
+
+/// Fills the lists in the background, as the package manager can be slow.
+fn load_kernels(window: &MainWindow, system: &System) {
+    match system.support {
+        Ok(Family::Apt) => {}
+        Ok(_) => {
+            window.set_list_state(ListState::Unavailable);
+            return;
+        }
+        Err(_) => return,
+    }
+    window.set_list_state(ListState::Loading);
+
+    let window = window.as_weak();
+    let release = system.kernel.clone();
+    std::thread::spawn(move || {
+        let backend: AptBackend = AptBackend::default();
+        let result = Catalog::load(&backend, &release);
+        // Fails only if the window is already closed.
+        let _ = window.upgrade_in_event_loop(move |window| match result {
+            Ok(catalog) => {
+                window.set_installed(model(catalog.installed));
+                window.set_available(model(catalog.available));
+                window.set_all_available(model(catalog.all_available));
+                window.set_list_state(ListState::Ready);
+            }
+            Err(error) => {
+                // The window only says that it failed, the cause is for terminals.
+                eprintln!("Could not list the kernels: {error}");
+                window.set_list_state(ListState::Failed);
+            }
+        });
+    });
+}
+
+/// What the user asked to change, until it is confirmed or dropped.
+#[derive(Debug, Clone)]
+struct Pending {
+    action: Action,
+    package: String,
+}
+
+fn notice(problem: &Problem) -> Notice {
+    let kind = match problem {
+        Problem::RunningKernel => ProblemKind::RunningKernel,
+        Problem::NotInstalled => ProblemKind::NotInstalled,
+        Problem::LastKernel => ProblemKind::LastKernel,
+        Problem::AlreadyInstalled => ProblemKind::AlreadyInstalled,
+        Problem::LowSpace { .. } => ProblemKind::LowSpace,
+        Problem::NeededBy(_) => ProblemKind::NeededBy,
+        Problem::CannotInstall => ProblemKind::CannotInstall,
+        Problem::NoFallback => ProblemKind::NoFallback,
+        Problem::OtherFlavour => ProblemKind::OtherFlavour,
+        Problem::SpaceUnknown => ProblemKind::SpaceUnknown,
+    };
+    let (place, free, needed) = match problem {
+        Problem::LowSpace {
+            mount,
+            free,
+            needed,
+        } => (
+            place(*mount).to_string(),
+            format_bytes(*free),
+            format_bytes(*needed),
+        ),
+        _ => Default::default(),
+    };
+    let packages = match problem {
+        Problem::NeededBy(packages) => packages.replace(',', ", "),
+        _ => String::new(),
+    };
+    Notice {
+        kind,
+        packages: packages.into(),
+        place: place.into(),
+        free: free.into(),
+        needed: needed.into(),
+    }
+}
+
+/// Shows what the checks found. The reasons to stop come first.
+fn show_review(window: &MainWindow, review: &Review) {
+    let notices: Vec<Notice> = review
+        .blocks
+        .iter()
+        .chain(&review.warnings)
+        .map(notice)
+        .collect();
+    window.set_notices(ModelRc::new(VecModel::from(notices)));
+    let (download, disk) = match review.size {
+        Some((download, installed)) => (format_bytes(download), format_bytes(installed)),
+        None => Default::default(),
+    };
+    window.set_download_size(download.into());
+    window.set_disk_size(disk.into());
+}
+
+/// Shows how a change ended, or why it could not start. The window only has short
+/// translated texts, so `output`, what the package manager printed, goes to a file.
+fn finish(window: &MainWindow, outcome: Outcome, mut output: Vec<String>) {
+    if let Outcome::Failed(reason) = &outcome {
+        output.push(format!("The change failed: {reason}"));
+    }
+    if matches!(outcome, Outcome::Done | Outcome::Failed(_)) {
+        let path = output_path(|name| std::env::var(name).ok());
+        let saved = path.filter(|path| match save_output(path, &output) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("Could not write {}: {error}", path.display());
+                false
+            }
+        });
+        let text = saved.map(|path| path.display().to_string());
+        window.set_output_path(text.unwrap_or_default().into());
+    }
+
+    let ending = match outcome {
+        Outcome::Done => Ending::Done,
+        Outcome::Cancelled => Ending::Cancelled,
+        Outcome::NotAuthorized => Ending::NotAuthorized,
+        Outcome::Busy => Ending::Busy,
+        Outcome::Missing => Ending::Missing,
+        Outcome::Failed(reason) => {
+            eprintln!("The change failed: {reason}");
+            Ending::Failed
+        }
+        // The reasons were shown already, so only the end is left.
+        Outcome::Refused => Ending::Failed,
+    };
+    window.set_ending(ending);
+    window.set_step(Step::Finished);
+}
+
+/// Asks the helper what the checks say, which needs no password.
+fn start_check(window: &MainWindow, pending: Pending, version: String) {
+    window.set_installing(pending.action == Action::Install);
+    window.set_target_version(version.into());
+    window.set_target_package(pending.package.clone().into());
+    show_review(window, &Review::default());
+    window.set_progress_line("".into());
+    window.set_step(Step::Checking);
+
+    let window = window.as_weak();
+    std::thread::spawn(move || {
+        let mut review = Review::default();
+        let outcome =
+            HelperClient::default().check(pending.action, &pending.package, &mut |message| {
+                review.add(message)
+            });
+        let _ = window.upgrade_in_event_loop(move |window| {
+            show_review(&window, &review);
+            match outcome {
+                Outcome::Done => window.set_step(Step::Confirm),
+                Outcome::Refused => window.set_step(Step::Blocked),
+                other => finish(&window, other, Vec::new()),
+            }
+        });
+    });
+}
+
+/// Makes the change, as the helper asks for a password and can take minutes.
+fn start_change(window: &MainWindow, pending: Pending) {
+    window.set_progress_line("".into());
+    window.set_step(Step::Running);
+
+    let window = window.as_weak();
+    std::thread::spawn(move || {
+        let mut review = Review::default();
+        let mut output = Vec::new();
+        let progress = window.clone();
+        let outcome =
+            HelperClient::default().execute(pending.action, &pending.package, &mut |message| {
+                review.add(message);
+                let Message::Log(text) = message else {
+                    return;
+                };
+                if let Some(line) = progress_line(text) {
+                    let line = line.to_string();
+                    output.push(line.clone());
+                    let _ = progress.upgrade_in_event_loop(move |window| {
+                        window.set_progress_line(line.into());
+                    });
+                }
+            });
+        let _ = window.upgrade_in_event_loop(move |window| match outcome {
+            // The checks ran again as root and stopped it.
+            Outcome::Refused => {
+                show_review(&window, &review);
+                window.set_step(Step::Blocked);
+            }
+            other => finish(&window, other, output),
+        });
+    });
+}
+
+fn main() -> Result<(), slint::PlatformError> {
+    if std::env::args().any(|arg| arg == "--version" || arg == "-V") {
+        println!("KUA {VERSION}");
+        return Ok(());
+    }
+    let system = kua_core::detect(Path::new("/"));
+    let summary = Summary::new(&system);
+
+    // Text output for terminals without a graphical session.
+    if std::env::args().any(|arg| arg == "--info") {
+        summary.print();
+        return Ok(());
+    }
+
+    let window = MainWindow::new()?;
+    // The name of the menu entry, so that the desktop shows its icon for the window.
+    slint::set_xdg_app_id("kua")?;
+    // Only possible once a window exists. English needs no translation.
+    let language = language::select(|name| std::env::var(name).ok());
+    if let Err(error) = slint::select_bundled_translation(language) {
+        eprintln!("Could not select the translation: {error}");
+    }
+    window.set_app_version(VERSION.into());
+    window.set_distro(summary.distro.into());
+    window.set_kernel(summary.kernel.into());
+    window.set_architecture(summary.architecture.into());
+    window.set_package_manager(summary.package_manager.into());
+    window.set_unsupported_reason(reason(summary.unsupported));
+    // KUA should not run as root: it asks for the password only when a change needs it.
+    window.set_as_root(is_root());
+    load_kernels(&window, &system);
+
+    let pending: Rc<RefCell<Option<Pending>>> = Rc::default();
+    window.on_request_change({
+        let pending = pending.clone();
+        let window = window.as_weak();
+        move |install, package, version| {
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            // One change at a time, however the request got here.
+            if window.get_step() != Step::Idle {
+                return;
+            }
+            let request = Pending {
+                action: if install {
+                    Action::Install
+                } else {
+                    Action::Remove
+                },
+                package: package.to_string(),
+            };
+            *pending.borrow_mut() = Some(request.clone());
+            start_check(&window, request, version.to_string());
+        }
+    });
+    window.on_confirm_change({
+        let pending = pending.clone();
+        let window = window.as_weak();
+        move || {
+            let (Some(window), Some(request)) = (window.upgrade(), pending.borrow_mut().take())
+            else {
+                return;
+            };
+            start_change(&window, request);
+        }
+    });
+    window.on_close_dialog({
+        let window = window.as_weak();
+        move || {
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            *pending.borrow_mut() = None;
+            // The lists are old after a change, or after one that failed halfway.
+            let reload = window.get_step() == Step::Finished;
+            window.set_step(Step::Idle);
+            if reload {
+                load_kernels(&window, &system);
+            }
+        }
+    });
+    window.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use kua_core::OsRelease;
+
+    use super::*;
+
+    fn system(support: Result<Family, Unsupported>) -> System {
+        System {
+            os: OsRelease::default(),
+            kernel: "6.12.0".to_string(),
+            arch: "x86_64".to_string(),
+            support,
+        }
+    }
+
+    #[test]
+    fn summarizes_supported_system() {
+        let summary = Summary::new(&system(Ok(Family::Apt)));
+        assert_eq!(summary.package_manager, "apt");
+        assert_eq!(summary.distro, "");
+        assert_eq!(summary.unsupported, None);
+    }
+
+    #[test]
+    fn summarizes_unsupported_system() {
+        let summary = Summary::new(&system(Err(Unsupported::Container)));
+        assert_eq!(summary.package_manager, "");
+        assert_eq!(summary.unsupported, Some(Unsupported::Container));
+    }
+}

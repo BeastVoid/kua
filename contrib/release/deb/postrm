@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+# Removing the package keeps the log of the changes, purging it does not.
+if [ "$1" = purge ]; then
+    rm -rf /var/log/kua
+fi

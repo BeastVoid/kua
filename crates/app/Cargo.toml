@@ -1,0 +1,23 @@
+[package]
+name = "kua"
+description = "Kernel Upgrade App"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+kua-backends = { path = "../backends" }
+kua-core = { path = "../core" }
+# No Qt backend, so the binary does not depend on the Qt libraries of the system.
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "backend-winit",
+    "renderer-femtovg",
+    "renderer-software",
+    "accessibility",
+    "compat-1-2",
+] }
+
+[build-dependencies]
+slint-build = "1.19"

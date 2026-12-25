@@ -1,0 +1,101 @@
+name: Release
+
+# Publishes a release when main receives a version that has none yet. Pull requests that
+# change how it is made only build and test the files.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "assets/kua.svg"
+      - "contrib/**"
+      - "Cargo.toml"
+
+# Only the job that publishes can write, and it runs no code of the project.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  build:
+    # The files are built in a container with an older distro, see contrib/release.
+    runs-on: ubuntu-latest
+    env:
+      # Earlier versions cannot install kernels yet.
+      MINIMUM_VERSION: 0.3.0
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "kua") | .version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          oldest=$(printf '%s\n' "$version" "$MINIMUM_VERSION" | sort -V | head -n 1)
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            echo "::notice::Only a test, nothing will be published."
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          elif [[ $oldest != "$MINIMUM_VERSION" ]]; then
+            echo "::notice::Releases start at v$MINIMUM_VERSION, nothing to publish."
+          elif gh release view "v$version" > /dev/null 2>&1; then
+            echo "::notice::Release v$version already exists, nothing to publish."
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and test the release files
+        if: steps.version.outputs.build == 'true'
+        env:
+          # CI runs them on pull requests already. A release never skips them.
+          KUA_SKIP_TESTS: ${{ github.event_name == 'pull_request' && '1' || '' }}
+        run: sh contrib/release/make.sh dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.version.outputs.build == 'true'
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # There is no checkout to read it from.
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          # Versions below 1.0 are marked as pre-releases.
+          flags=()
+          if [[ $VERSION == 0.* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "v$VERSION" "dist/KUA-$VERSION-"* \
+            --target "$GITHUB_SHA" \
+            --title "KUA $VERSION" \
+            --generate-notes \
+            "${flags[@]}"

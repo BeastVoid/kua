@@ -1,0 +1,649 @@
+import { Button, CheckBox, ListView, Palette, ProgressIndicator, VerticalBox } from "std-widgets.slint";
+
+export struct KernelRow {
+    version: string,
+    package: string,
+    running: bool,
+    older: bool,
+    release-candidate: bool,
+}
+
+export enum UnsupportedReason { none, wsl, container, immutable, architecture, distro }
+
+export enum ListState { ready, loading, unavailable, failed }
+
+// Where a kernel change is, from the first question to the end.
+export enum Step { idle, checking, confirm, blocked, running, finished }
+
+// How a change ended.
+export enum Ending { done, cancelled, not-authorized, busy, missing, failed }
+
+// Reasons to stop or to be careful, as the safety checks give them.
+export enum ProblemKind {
+    running-kernel,
+    not-installed,
+    last-kernel,
+    already-installed,
+    low-space,
+    needed-by,
+    cannot-install,
+    no-fallback,
+    other-flavour,
+    space-unknown,
+}
+
+export struct Notice {
+    kind: ProblemKind,
+    // Only for needed by: the names of the packages.
+    packages: string,
+    // Only for low space: where, and how much is free and needed.
+    place: string,
+    free: string,
+    needed: string,
+}
+
+component InfoRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+
+    spacing: 12px;
+
+    Text {
+        text: root.label;
+        width: 150px;
+        opacity: 70%;
+    }
+
+    Text {
+        text: root.value;
+        horizontal-stretch: 1;
+        overflow: elide;
+    }
+}
+
+component Badge inherits Rectangle {
+    in property <string> text;
+
+    border-width: 1px;
+    border-color: Palette.accent-background;
+    border-radius: 4px;
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+
+        Text {
+            text: root.text;
+            font-size: 11px;
+            color: Palette.foreground;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component KernelList inherits ListView {
+    in property <[KernelRow]> rows;
+    // What the button of each row does. The running kernel has none.
+    in property <string> action-text;
+    in property <bool> active;
+    callback chosen(KernelRow);
+
+    for row in root.rows: HorizontalLayout {
+        accessible-role: list-item;
+        accessible-label: row.version + ", " + row.package
+            + (row.running ? ", " + @tr("Running") : "")
+            + (row.older ? ", " + @tr("Older") : "");
+        padding: 6px;
+        spacing: 8px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+
+            Text {
+                text: row.version;
+                overflow: elide;
+            }
+
+            Text {
+                text: row.package;
+                font-size: 11px;
+                opacity: 60%;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            HorizontalLayout {
+                spacing: 6px;
+
+                if row.release-candidate: Badge {
+                    text: @tr("RC");
+                }
+                if row.running: Badge {
+                    text: @tr("Running");
+                }
+                if row.older: Badge {
+                    text: @tr("Older");
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            if !row.running: Button {
+                text: root.action-text;
+                enabled: root.active;
+                accessible-label: root.action-text + " " + row.version;
+                clicked => {
+                    root.chosen(row);
+                }
+            }
+        }
+    }
+}
+
+// A message over the whole window. It stops the mouse, and the window disables what is
+// under it, as the keyboard and screen readers would still reach it.
+component Dialog inherits Rectangle {
+    in property <string> title;
+
+    background: #000000a0;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+
+    TouchArea { }
+
+    VerticalLayout {
+        alignment: center;
+
+        HorizontalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: min(root.width - 40px, 460px);
+                background: Palette.background;
+                border-width: 1px;
+                border-color: Palette.foreground.with-alpha(0.3);
+                border-radius: 8px;
+
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+
+                    Text {
+                        text: root.title;
+                        font-size: 16px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                        color: Palette.foreground;
+                    }
+
+                    @children
+                }
+            }
+        }
+    }
+}
+
+component NoticeList inherits VerticalLayout {
+    in property <[Notice]> notices;
+
+    spacing: 4px;
+
+    pure function describe(notice: Notice) -> string {
+        if (notice.kind == ProblemKind.running-kernel) {
+            return @tr("The running kernel cannot be removed.");
+        }
+        if (notice.kind == ProblemKind.not-installed) {
+            return @tr("This kernel is not installed.");
+        }
+        if (notice.kind == ProblemKind.last-kernel) {
+            return @tr("This would remove the last installed kernel.");
+        }
+        if (notice.kind == ProblemKind.already-installed) {
+            return @tr("This version is already installed.");
+        }
+        if (notice.kind == ProblemKind.low-space) {
+            return @tr("{} has {} free, but {} are needed.", notice.place, notice.free, notice.needed);
+        }
+        if (notice.kind == ProblemKind.needed-by) {
+            return @tr("Other packages need this kernel: {}. They usually need the newest one.", notice.packages);
+        }
+        if (notice.kind == ProblemKind.cannot-install) {
+            return @tr("The package manager cannot install this kernel and the packages it needs.");
+        }
+        if (notice.kind == ProblemKind.no-fallback) {
+            return @tr("Only one kernel would be left, so there would be no fallback if it fails to start.");
+        }
+        if (notice.kind == ProblemKind.other-flavour) {
+            return @tr("This kernel is of another flavour than the running one.");
+        }
+        return @tr("The free space could not be checked.");
+    }
+
+    for notice in root.notices: Text {
+        text: "- " + root.describe(notice);
+        wrap: word-wrap;
+        color: Palette.foreground;
+    }
+}
+
+// The standard tabs have no colour settings, and their headers have low contrast.
+component TabHeader inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    in property <bool> active;
+    callback activated();
+    // An arrow key was pressed.
+    callback switch-tab();
+
+    forward-focus: keys;
+    height: 36px;
+    horizontal-stretch: 1;
+    background: root.selected || touch.has-hover ? Palette.foreground.with-alpha(0.08) : transparent;
+
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-enabled: root.active;
+    accessible-action-default => {
+        if (root.active) {
+            root.activated();
+        }
+    }
+
+    keys := FocusScope {
+        enabled: root.active;
+        // The focus outline is only for keyboard users.
+        focus-on-click: false;
+
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                root.switch-tab();
+                return accept;
+            }
+            if (event.text == Key.Return || event.text == " ") {
+                root.activated();
+                return accept;
+            }
+            reject
+        }
+
+        touch := TouchArea {
+            enabled: root.active;
+            clicked => {
+                root.activated();
+            }
+        }
+    }
+
+    Text {
+        text: root.text;
+        color: Palette.foreground;
+        opacity: root.selected ? 100% : 75%;
+        font-weight: root.selected ? 700 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    // Marks the selected tab, and separates the headers from the content.
+    Rectangle {
+        y: parent.height - self.height;
+        height: root.selected ? 3px : 1px;
+        background: root.selected ? Palette.accent-background : Palette.foreground.with-alpha(0.3);
+    }
+
+    if keys.has-focus: Rectangle {
+        border-width: 2px;
+        border-color: Palette.accent-background;
+        border-radius: 4px;
+    }
+}
+
+component TabBar inherits HorizontalLayout {
+    in-out property <int> current;
+    in property <bool> active;
+
+    accessible-role: tab-list;
+
+    installed := TabHeader {
+        text: @tr("Installed");
+        selected: root.current == 0;
+        active: root.active;
+        activated => {
+            root.current = 0;
+        }
+        switch-tab => {
+            root.current = 1;
+            available.focus();
+        }
+    }
+
+    available := TabHeader {
+        text: @tr("Available");
+        selected: root.current == 1;
+        active: root.active;
+        activated => {
+            root.current = 1;
+        }
+        switch-tab => {
+            root.current = 0;
+            installed.focus();
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    in property <string> app-version;
+    in property <string> distro;
+    in property <string> kernel;
+    in property <string> architecture;
+    in property <string> package-manager;
+    in property <UnsupportedReason> unsupported-reason;
+    // The program runs as root.
+    in property <bool> as-root;
+    // The lists are only shown when ready.
+    in property <ListState> list-state;
+    in property <[KernelRow]> installed;
+    in property <[KernelRow]> available;
+    in property <[KernelRow]> all-available;
+    // The kernel change in progress, which is set by the app.
+    in property <Step> step;
+    in property <bool> installing;
+    in property <string> target-version;
+    in property <string> target-package;
+    in property <[Notice]> notices;
+    // Empty when the size is not known.
+    in property <string> download-size;
+    in property <string> disk-size;
+    in property <string> progress-line;
+    in property <Ending> ending;
+    // Where the output of the last change is, or empty if it could not be written.
+    in property <string> output-path;
+    callback request-change(bool, string, string);
+    callback confirm-change();
+    callback close-dialog();
+    // Kept here, so that switching tabs does not reset them.
+    private property <int> current-tab;
+    // No dialog is open.
+    private property <bool> active: root.step == Step.idle;
+    private property <bool> show-all;
+    private property <string> reason:
+        root.unsupported-reason == UnsupportedReason.wsl ? @tr("WSL uses a kernel managed by Windows")
+        : root.unsupported-reason == UnsupportedReason.container ? @tr("containers use the kernel of the host")
+        : root.unsupported-reason == UnsupportedReason.immutable ? @tr("immutable distros are not supported")
+        : root.unsupported-reason == UnsupportedReason.architecture ? @tr("only x86 and x86_64 are supported")
+        : @tr("only apt, dnf and pacman distros are supported");
+    private property <string> list-message:
+        root.list-state == ListState.loading ? @tr("Loading kernels...")
+        : root.list-state == ListState.unavailable ? @tr("Listing kernels with {} is not available yet.", root.package-manager)
+        : root.list-state == ListState.failed ? @tr("Could not list the kernels. Check that {} works.", root.package-manager)
+        : "";
+
+    title: @tr("KUA - Kernel Upgrade App");
+    icon: @image-url("../../../assets/kua.svg");
+    preferred-width: 640px;
+    preferred-height: 560px;
+    min-width: 420px;
+    min-height: 420px;
+
+    VerticalBox {
+        spacing: 12px;
+
+        Text {
+            text: @tr("Kernel Upgrade App {}", root.app-version);
+            font-size: 20px;
+            font-weight: 700;
+        }
+
+        if root.as-root: Rectangle {
+            border-width: 2px;
+            border-color: #f0ad4e;
+            border-radius: 6px;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 4px;
+
+                Text {
+                    text: @tr("Running as root");
+                    font-weight: 700;
+                    color: Palette.foreground;
+                }
+
+                Text {
+                    text: @tr("Run KUA as a normal user. It asks for the password only when a change needs it.");
+                    wrap: word-wrap;
+                    color: Palette.foreground;
+                }
+            }
+        }
+
+        if root.unsupported-reason != UnsupportedReason.none: Rectangle {
+            border-width: 2px;
+            border-color: #d9534f;
+            border-radius: 6px;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 4px;
+
+                Text {
+                    text: @tr("Unsupported system");
+                    font-weight: 700;
+                    color: Palette.foreground;
+                }
+
+                Text {
+                    text: @tr("KUA will not change anything: {}.", root.reason);
+                    wrap: word-wrap;
+                    color: Palette.foreground;
+                }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 6px;
+
+            InfoRow {
+                label: @tr("Distro");
+                value: root.distro != "" ? root.distro : @tr("Unknown");
+            }
+
+            InfoRow {
+                label: @tr("Running kernel");
+                value: root.kernel != "" ? root.kernel : @tr("Unknown");
+            }
+
+            InfoRow {
+                label: @tr("Architecture");
+                value: root.architecture != "" ? root.architecture : @tr("Unknown");
+            }
+
+            InfoRow {
+                label: @tr("Package manager");
+                value: root.package-manager != "" ? root.package-manager : @tr("Not supported");
+            }
+        }
+
+        if root.list-message != "": Text {
+            text: root.list-message;
+            wrap: word-wrap;
+            vertical-stretch: 1;
+        }
+
+        if root.list-state == ListState.ready && root.unsupported-reason == UnsupportedReason.none: VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 6px;
+
+            TabBar {
+                current <=> root.current-tab;
+                active: root.active;
+            }
+
+            if root.current-tab == 0: KernelList {
+                rows: root.installed;
+                active: root.active;
+                action-text: @tr("Remove");
+                chosen(row) => {
+                    root.request-change(false, row.package, row.version);
+                }
+            }
+
+            if root.current-tab == 1: VerticalLayout {
+                spacing: 6px;
+
+                CheckBox {
+                    text: @tr("Show all flavours");
+                    checked <=> root.show-all;
+                    enabled: root.active;
+                }
+
+                property <[KernelRow]> rows: root.show-all ? root.all-available : root.available;
+
+                if self.rows.length == 0: Text {
+                    text: @tr("No new kernels are available.");
+                    vertical-stretch: 1;
+                }
+
+                if self.rows.length > 0: KernelList {
+                    rows: parent.rows;
+                    active: root.active;
+                    action-text: @tr("Install");
+                    chosen(row) => {
+                        root.request-change(true, row.package, row.version);
+                    }
+                }
+            }
+        }
+    }
+
+    if root.step != Step.idle: Dialog {
+        width: parent.width;
+        height: parent.height;
+        title:
+            root.step == Step.checking ? @tr("Checking...")
+            : root.step == Step.confirm ? (root.installing ? @tr("Install this kernel?") : @tr("Remove this kernel?"))
+            : root.step == Step.blocked ? @tr("This change is blocked")
+            : root.step == Step.running ? (root.installing ? @tr("Installing...") : @tr("Removing..."))
+            : root.ending == Ending.done ? (root.installing ? @tr("Kernel installed") : @tr("Kernel removed"))
+            : root.ending == Ending.cancelled ? @tr("Cancelled")
+            : root.ending == Ending.not-authorized ? @tr("Not allowed")
+            : root.ending == Ending.busy ? @tr("Busy")
+            : @tr("The change failed");
+
+        if root.step != Step.checking: VerticalLayout {
+            spacing: 2px;
+
+            Text {
+                text: root.target-version;
+                wrap: word-wrap;
+                color: Palette.foreground;
+            }
+
+            Text {
+                text: root.target-package;
+                font-size: 11px;
+                opacity: 60%;
+                wrap: word-wrap;
+                color: Palette.foreground;
+            }
+        }
+
+        if root.step == Step.checking: Text {
+            text: @tr("Asking the system if the change is safe.");
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+
+        if (root.step == Step.confirm || root.step == Step.blocked) && root.notices.length > 0: NoticeList {
+            notices: root.notices;
+        }
+
+        if root.step == Step.confirm && root.download-size != "": Text {
+            text: @tr("{} to download, {} of disk space.", root.download-size, root.disk-size);
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+
+        if root.step == Step.confirm: Text {
+            text: @tr("You will be asked for your password.");
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+
+        if root.step == Step.running: VerticalLayout {
+            spacing: 8px;
+
+            ProgressIndicator {
+                indeterminate: true;
+            }
+
+            Text {
+                text: root.progress-line;
+                font-size: 11px;
+                opacity: 70%;
+                overflow: elide;
+                color: Palette.foreground;
+            }
+
+            Text {
+                text: @tr("Do not turn off the computer.");
+                wrap: word-wrap;
+                color: Palette.foreground;
+            }
+        }
+
+        if root.step == Step.finished: Text {
+            text:
+                root.ending == Ending.done ? (root.installing ? @tr("Restart the computer to use it. If another kernel starts, choose this one in the advanced options of the boot menu.") : @tr("The kernel was removed."))
+                : root.ending == Ending.cancelled ? @tr("The password window was closed. Nothing was changed.")
+                : root.ending == Ending.not-authorized ? @tr("You are not allowed to change the system, or the password was wrong.")
+                : root.ending == Ending.busy ? @tr("Another change is running. Try again when it ends.")
+                : root.ending == Ending.missing ? @tr("The KUA helper is not installed. See the README to install it.")
+                : root.output-path != "" ? @tr("See {} for details.", root.output-path)
+                : @tr("Start KUA in a terminal to see the reason.");
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+
+        if root.step == Step.confirm || root.step == Step.blocked || root.step == Step.finished: HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+
+            if root.step == Step.confirm: Button {
+                text: @tr("Cancel");
+                // The safe answer has the focus, so that a key held too long confirms nothing.
+                init => {
+                    self.focus();
+                }
+                clicked => {
+                    root.close-dialog();
+                }
+            }
+
+            if root.step == Step.confirm: Button {
+                text: root.installing ? @tr("Install") : @tr("Remove");
+                primary: true;
+                clicked => {
+                    root.confirm-change();
+                }
+            }
+
+            if root.step != Step.confirm: Button {
+                text: @tr("Close");
+                primary: true;
+                init => {
+                    self.focus();
+                }
+                clicked => {
+                    root.close-dialog();
+                }
+            }
+        }
+    }
+}

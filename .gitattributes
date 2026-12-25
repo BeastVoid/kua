@@ -1,0 +1,5 @@
+# Text files use LF in the repository and in checkouts, also on Windows.
+* text=auto eol=lf
+
+# Scripts run on Linux, so they need LF line endings.
+*.sh text eol=lf

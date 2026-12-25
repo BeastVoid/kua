@@ -1,0 +1,19 @@
+[workspace]
+members = ["crates/core", "crates/backends", "crates/helper", "crates/app"]
+resolver = "2"
+
+[workspace.package]
+version = "0.3.0"
+edition = "2021"
+# What the dependencies need, today `parlance` of Slint. Older versions stop at once
+# with a clear message. Dependabot updates can raise it.
+rust-version = "1.96"
+license = "GPL-3.0-or-later"
+
+# Smaller and faster programs. Nothing here recovers from a panic, and the system
+# releases the lock of a helper that is gone, so a panic can end the program at once.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
