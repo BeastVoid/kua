@@ -4,8 +4,9 @@ A simple app to update or change the Linux kernel, written in Rust.
 
 ![KUA with the kernels that can be installed](assets/screenshot.png)
 
-> **Status: early development.** KUA lists, installs and removes kernels, but only on Debian-based
-> systems (`apt`: Debian, Ubuntu, Linux Mint) for now. Fedora and Arch support is planned for 0.4.
+> **Status: early development.** KUA lists, installs and removes kernels, and chooses which one
+> starts, but only on Debian-based systems (`apt`: Debian, Ubuntu, Linux Mint) for now. Fedora and
+> Arch support is planned for 0.4.
 > Keep a kernel that you know works, so you can start it from the boot menu if a new one fails.
 
 ## Supported systems
@@ -39,7 +40,8 @@ Versions below 1.0 are pre-releases.
 3. Open KUA from the applications menu.
 
 To update KUA, install the package of the new version in the same way. To remove it, run
-`sudo apt remove kua`, or `sudo apt purge kua` to also delete the log of the changes.
+`sudo apt remove kua`, or `sudo apt purge kua` to also delete the log of the changes and
+[the default kernel](#default-kernel) you chose.
 
 ### Archive
 
@@ -58,6 +60,32 @@ but cannot change them. Install it again after downloading a new version. Do not
 if you installed the package, which has its own helper.
 
 To check a download, get its `.sha256` file too and run `sha256sum -c` with the name of that file.
+
+## Default kernel
+
+GRUB normally starts the newest kernel. The `...` button of an installed kernel changes that:
+
+- **Set as default**: this kernel starts from now on, and has the "Default" badge. Kernels that are
+  installed later do not start by themselves, also when a system update brings them.
+- **Start once**: this kernel starts on the next restart only.
+- **Always the newest**: forgets both choices, and the settings of your system count again.
+
+KUA does not remove the default kernel. Choose another one first. If something else removes it,
+GRUB starts the newest one, and the badge goes away. The badge only shows what was chosen with KUA,
+and not a `GRUB_DEFAULT` that you set yourself, which counts again after "Always the newest".
+
+The choice is in `/etc/default/grub.d/zz-kua.cfg`, and stays if you remove KUA. To undo it by hand:
+
+```sh
+sudo rm /etc/default/grub.d/zz-kua.cfg
+sudo update-grub
+```
+
+To undo "Start once" by hand: `sudo grub-editenv /boot/grub/grubenv unset next_entry`.
+
+This needs a Debian-based system that starts with GRUB, and the button is hidden on others.
+"Start once" is refused if GRUB cannot write to the disk of `/boot`, as with LVM, RAID, encryption,
+Btrfs or ZFS, because the kernel would then start every time.
 
 ## Languages
 
@@ -105,7 +133,8 @@ build:
 sudo sh contrib/install-helper.sh
 ```
 
-Checking a change does not need root: `kua-helper check remove <package>`.
+Checking a change does not need root: `kua-helper check remove <package>`. The operations are
+`install`, `remove`, `set-default` and `start-once` with a package, and `always-newest`.
 To remove it again: `sudo sh contrib/install-helper.sh --uninstall`.
 
 Installing a kernel runs `apt-get install --no-remove`, so it never removes other packages. It

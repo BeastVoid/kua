@@ -205,3 +205,66 @@ msgstr "También se actualizarán estos paquetes instalados: {}."
 
 msgid "The free space could not be checked."
 msgstr "No se pudo comprobar el espacio libre."
+
+msgid "Set as default"
+msgstr "Usar por defecto"
+
+msgid "Start once"
+msgstr "Iniciar una vez"
+
+msgid "Always the newest"
+msgstr "Siempre el más nuevo"
+
+msgid "Startup options of {}"
+msgstr "Opciones de arranque de {}"
+
+msgid "Default"
+msgstr "Por defecto"
+
+msgid "This kernel is the default one. Choose another default first."
+msgstr "Este es el kernel por defecto. Elige otro antes."
+
+msgid "Another kernel is set as the default, so this one will not start by itself."
+msgstr "Hay otro kernel por defecto, así que este no arrancará por sí solo."
+
+msgid "This kernel was not found in the boot menu of GRUB."
+msgstr "No se encontró este kernel en el menú de arranque de GRUB."
+
+msgid "GRUB cannot write to the disk of /boot, so this kernel would start every time and not once."
+msgstr "GRUB no puede escribir en el disco de /boot, así que este kernel arrancaría siempre y no una sola vez."
+
+msgid "Start this kernel by default?"
+msgstr "¿Usar este kernel por defecto?"
+
+msgid "Start this kernel once?"
+msgstr "¿Iniciar este kernel una vez?"
+
+msgid "Always start the newest kernel?"
+msgstr "¿Iniciar siempre el kernel más nuevo?"
+
+msgid "New kernels will not start by themselves until you set another default or choose the newest one again."
+msgstr "Los kernels nuevos no arrancarán por sí solos hasta que elijas otro por defecto o vuelvas a usar siempre el más nuevo."
+
+msgid "It starts on the next restart only. After that the usual kernel starts again."
+msgstr "Arranca solo en el próximo reinicio. Después vuelve a arrancar el kernel habitual."
+
+msgid "What you chose to start is forgotten. The settings of the system count again, which normally start the newest kernel."
+msgstr "Se olvida lo que elegiste para arrancar. Vuelve a valer la configuración del sistema, que normalmente inicia el kernel más nuevo."
+
+msgid "Changing the startup..."
+msgstr "Cambiando el arranque..."
+
+msgid "Startup changed"
+msgstr "Arranque cambiado"
+
+msgid "Another kernel is the default one. To use the new one, set it as default or start it once from the installed kernels."
+msgstr "Hay otro kernel por defecto. Para usar el nuevo, elígelo por defecto o inícialo una vez desde los kernels instalados."
+
+msgid "This kernel starts from now on, also when a newer one is installed."
+msgstr "Este kernel arrancará a partir de ahora, también cuando se instale uno más nuevo."
+
+msgid "Restart the computer to use it. After that the usual kernel starts again."
+msgstr "Reinicia el equipo para usarlo. Después vuelve a arrancar el kernel habitual."
+
+msgid "The settings of the system count again."
+msgstr "Vuelve a valer la configuración del sistema."

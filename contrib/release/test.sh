@@ -36,9 +36,11 @@ for file in /usr/share/applications/kua.desktop /usr/share/icons/hicolor/scalabl
     [ "$(stat -c '%U:%G %a' "$file")" = "root:root 644" ] || fail "wrong owner or mode of $file"
 done
 check_helper
-mkdir -p /var/log/kua
+mkdir -p /var/log/kua /etc/default/grub.d
+setting=/etc/default/grub.d/zz-kua.cfg
+echo "GRUB_DEFAULT=0" > "$setting"
 apt-get purge -y -qq --autoremove kua > /dev/null
-for path in "$helper" "$policy" /usr/bin/kua /var/log/kua; do
+for path in "$helper" "$policy" /usr/bin/kua /var/log/kua "$setting"; do
     [ ! -e "$path" ] || fail "the package left $path"
 done
 echo "The package works."

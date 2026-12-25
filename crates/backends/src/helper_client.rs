@@ -69,7 +69,7 @@ impl HelperClient {
         on_message: &mut dyn FnMut(&Message),
     ) -> Outcome {
         let mut command = Command::new(&self.helper);
-        command.args(["check", &action.to_string(), package]);
+        command.arg("check").args(request(action, package));
         run(command, on_message)
     }
 
@@ -82,11 +82,18 @@ impl HelperClient {
         on_message: &mut dyn FnMut(&Message),
     ) -> Outcome {
         let mut command = Command::new(&self.pkexec);
-        command
-            .arg(&self.helper)
-            .args([&action.to_string(), package]);
+        command.arg(&self.helper).args(request(action, package));
         run(command, on_message)
     }
+}
+
+/// The arguments of a request. An operation that takes no package gets none.
+fn request(action: Action, package: &str) -> Vec<String> {
+    let mut args = vec![action.to_string()];
+    if action.takes_package() {
+        args.push(package.to_string());
+    }
+    args
 }
 
 fn run(mut command: Command, on_message: &mut dyn FnMut(&Message)) -> Outcome {
@@ -314,6 +321,12 @@ mod tests {
             messages.push(m.to_string())
         });
         assert_eq!(messages, ["log check", "log install", "log linux-image-y"]);
+
+        messages.clear();
+        client.execute(Action::AlwaysNewest, "", &mut |m| {
+            messages.push(m.to_string())
+        });
+        assert_eq!(messages, ["log always-newest"]);
     }
 
     #[test]

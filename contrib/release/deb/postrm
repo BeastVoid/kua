@@ -1,6 +1,16 @@
 #!/bin/sh
 set -e
-# Removing the package keeps the log of the changes, purging it does not.
+# Removing the package keeps the log of the changes and the default kernel that the user
+# chose, purging it does not. Without that file GRUB starts the newest kernel again.
+setting=/etc/default/grub.d/zz-kua.cfg
 if [ "$1" = purge ]; then
     rm -rf /var/log/kua
+    if [ -e "$setting" ]; then
+        rm -f "$setting"
+        if command -v update-grub > /dev/null; then
+            update-grub || echo "Run update-grub to forget the default kernel." >&2
+        fi
+    fi
+elif [ "$1" = remove ] && [ -e "$setting" ]; then
+    echo "The default kernel chosen with KUA is kept in $setting."
 fi

@@ -81,6 +81,8 @@ pub struct Facts {
     /// What the package manager says the kernel to install takes. Without it, fixed
     /// amounts are needed.
     pub install_size: Option<InstallSize>,
+    /// The release of the kernel that the user chose to start by default, if any.
+    pub default_release: Option<String>,
 }
 
 /// What an installation needs on each area.
@@ -186,6 +188,14 @@ pub enum Problem {
     Upgrades(String),
     /// Warns: the free space could not be read.
     SpaceUnknown,
+    /// Blocks: the user chose this kernel to start by default.
+    DefaultKernel,
+    /// Warns: the user chose another kernel as the default, so a new one does not start.
+    OtherDefault,
+    /// Blocks: GRUB does not start this system, or the kernel is not in its menu.
+    NotInBootMenu,
+    /// Blocks: GRUB cannot write to its disk, so a kernel for one start would stay.
+    OnceWouldStay,
 }
 
 /// The outcome of the checks.
@@ -218,6 +228,10 @@ fn check_remove(backend: &dyn Backend, facts: &Facts, kernel: &Kernel, report: &
     if backend.is_running(kernel, &facts.running_release) {
         report.blocks.push(Problem::RunningKernel);
     }
+    let default = facts.default_release.as_deref();
+    if default.is_some_and(|release| backend.is_running(kernel, release)) {
+        report.blocks.push(Problem::DefaultKernel);
+    }
     match facts.installed.len() - 1 {
         0 => report.blocks.push(Problem::LastKernel),
         1 => report.warnings.push(Problem::NoFallback),
@@ -239,6 +253,9 @@ fn check_install(backend: &dyn Backend, facts: &Facts, kernel: &Kernel, report: 
         .find(|k| backend.is_running(k, &facts.running_release));
     if running.is_some_and(|r| backend.flavour(r) != backend.flavour(kernel)) {
         report.warnings.push(Problem::OtherFlavour);
+    }
+    if facts.default_release.is_some() {
+        report.warnings.push(Problem::OtherDefault);
     }
 }
 
@@ -354,7 +371,31 @@ mod tests {
             disk: Some(layout(2048 * MIB, 20_000 * MIB)),
             boot_files: Vec::new(),
             install_size: None,
+            default_release: None,
         }
+    }
+
+    #[test]
+    fn never_removes_the_kernel_that_starts_by_default() {
+        let mut facts = facts(&[RUNNING, "7.3.0-9-generic", "7.3.0-19-generic"]);
+        let remove = |facts: &Facts, release: &str| {
+            check(&FakeBackend, facts, Operation::Remove(&kernel(release))).blocks
+        };
+        assert!(remove(&facts, "7.3.0-9-generic").is_empty());
+        facts.default_release = Some("7.3.0-9-generic".to_string());
+        assert_eq!(remove(&facts, "7.3.0-9-generic"), [Problem::DefaultKernel]);
+        assert!(remove(&facts, "7.3.0-19-generic").is_empty());
+    }
+
+    #[test]
+    fn warns_that_a_new_kernel_does_not_start_when_there_is_a_default() {
+        let mut facts = facts(&[RUNNING]);
+        let new = kernel("7.3.0-16-generic");
+        let warnings =
+            |facts: &Facts| check(&FakeBackend, facts, Operation::Install(&new)).warnings;
+        assert!(warnings(&facts).is_empty());
+        facts.default_release = Some(RUNNING.to_string());
+        assert_eq!(warnings(&facts), [Problem::OtherDefault]);
     }
 
     /// The free space of the given areas, each with its mount point.

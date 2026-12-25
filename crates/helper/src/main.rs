@@ -4,7 +4,8 @@
 //! them again with the safety rules, and logs every change. It never trusts the app:
 //! the kernel list and the system state are read here, not passed in.
 //!
-//! Usage: `kua-helper [check] <install|remove> <package>`.
+//! Usage: `kua-helper [check] <install|remove|set-default|start-once> <package>`, or
+//! `kua-helper [check] always-newest`.
 //! `check` only reports what the safety checks say, and needs no root.
 
 mod journal;
@@ -16,7 +17,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use kua_backends::{gather_facts, is_root, AptBackend, AptChanger, SystemRunner};
+use kua_backends::{gather_facts, is_root, AptBackend, AptChanger, Grub, SystemRunner};
 use kua_core::protocol::{exit, Action, Message};
 use kua_core::{Family, Kernel, Unsupported};
 
@@ -32,7 +33,13 @@ const LOCK_FILE: &str = "/run/kua-helper.lock";
 /// a limit for a command that is stuck.
 const CHANGE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
-impl Executor for AptChanger {
+/// The programs that make the changes.
+struct Changer {
+    apt: AptChanger,
+    grub: Grub,
+}
+
+impl Executor for Changer {
     fn run(
         &self,
         action: Action,
@@ -40,8 +47,18 @@ impl Executor for AptChanger {
         progress: &mut dyn FnMut(&str),
     ) -> Result<(), String> {
         match action {
-            Action::Install => self.install(kernel, progress),
-            Action::Remove => self.remove(kernel, progress),
+            Action::Install => self.apt.install(kernel, progress),
+            Action::Remove => {
+                self.apt.remove(kernel, progress)?;
+                // The kernel is gone, and GRUB starts another one, so this is no failure.
+                if let Err(error) = self.grub.forget(kernel) {
+                    progress(&error);
+                }
+                Ok(())
+            }
+            Action::SetDefault => self.grub.set_default(kernel, progress),
+            Action::StartOnce => self.grub.start_once(kernel),
+            Action::AlwaysNewest => self.grub.always_newest(progress),
         }
     }
 }
@@ -110,25 +127,37 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
 
     let backend: AptBackend = AptBackend::default();
     let runner = SystemRunner::default();
-    let facts = || gather_facts(&backend, &runner, Path::new("/boot"), &system.kernel);
+    let slow_runner = runner.with_timeout(CHANGE_TIMEOUT);
+    let changer = Changer {
+        apt: AptChanger::new(slow_runner, &system.kernel),
+        grub: Grub::new(slow_runner, Path::new("/")),
+    };
+    let facts = || {
+        let mut facts = gather_facts(&backend, &runner, Path::new("/boot"), &system.kernel)?;
+        facts.default_release = changer.grub.default_release();
+        Ok(facts)
+    };
+    let as_root = request.mode == Mode::Execute;
+    let boot_refusal =
+        |action: Action, kernel: &Kernel| changer.grub.refusal(action, kernel, as_root);
     let journal = Journal::new(Path::new(LOG_FILE), invoker);
     let record = |text: &str| journal.record(now(), text);
     // A change is only made after its first log line is written.
-    let apt = AptChanger::new(runner.with_timeout(CHANGE_TIMEOUT), &system.kernel);
     let executor = Logged {
-        inner: &apt,
+        inner: &changer,
         record: &record,
     };
     let services = Services {
         backend: &backend,
         executor: &executor,
         facts: &facts,
+        boot_refusal: &boot_refusal,
     };
     let code = handle(request, &services, &mut std::io::stdout());
 
     if request.mode == Mode::Execute {
         // The change is done or refused by now, so a failure here can only be reported.
-        let outcome = format!("end {} {} exit={code}", request.action, request.package);
+        let outcome = format!("end {request} exit={code}");
         if let Err(error) = record(&outcome) {
             eprintln!("kua-helper: could not write the log: {error}");
         }

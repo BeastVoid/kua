@@ -62,7 +62,7 @@ pub trait Backend {
     /// The variant of `kernel`, such as `generic`. Empty if it has none.
     fn flavour(&self, kernel: &Kernel) -> String;
 
-    /// Whether `kernel` is the one reported by `uname -r` as `release`.
+    /// Whether `kernel` is the one that `uname -r` reports as `release` when it runs.
     fn is_running(&self, kernel: &Kernel, release: &str) -> bool;
 
     /// What installing `kernel` would download and write, asked from the package
