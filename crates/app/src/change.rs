@@ -1,5 +1,8 @@
 //! What the app shows about a kernel change, from the messages of the helper.
 
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
 use kua_core::protocol::Message;
 use kua_core::{Mount, Problem};
 
@@ -60,9 +63,60 @@ pub fn progress_line(text: &str) -> Option<&str> {
     (!text.is_empty()).then_some(text)
 }
 
+/// Where the output of the last change goes: a folder of the user, as only root can read
+/// the log of the helper.
+pub fn output_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    // The standard says to ignore a path that is not absolute.
+    let folder = |name| {
+        variable(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let state = folder("XDG_STATE_HOME").or_else(|| Some(folder("HOME")?.join(".local/state")))?;
+    Some(state.join("kua").join("last-change.log"))
+}
+
+/// Replaces the output of the change before.
+pub fn save_output(path: &Path, lines: &[String]) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    fs::write(path, lines.join("\n") + "\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_output_goes_to_a_folder_of_the_user() {
+        let path = |state: &str, home: &str| {
+            output_path(|name| {
+                let value = if name == "HOME" { home } else { state };
+                (!value.is_empty()).then(|| value.to_string())
+            })
+        };
+        let file = "kua/last-change.log";
+        assert_eq!(
+            path("/state", "/home/a"),
+            Some(Path::new("/state").join(file))
+        );
+        let default = Path::new("/home/a/.local/state").join(file);
+        assert_eq!(path("", "/home/a"), Some(default.clone()));
+        assert_eq!(path("relative", "/home/a"), Some(default));
+        assert_eq!(path("", ""), None);
+    }
+
+    #[test]
+    fn keeps_the_output_of_the_last_change_only() {
+        let folder = std::env::temp_dir().join(format!("kua-output-{}", std::process::id()));
+        let path = folder.join("kua").join("last-change.log");
+        save_output(&path, &["first".to_string()]).unwrap();
+        save_output(&path, &["E: one".to_string(), "two".to_string()]).unwrap();
+        let text = fs::read_to_string(&path);
+        let _ = fs::remove_dir_all(&folder);
+        assert_eq!(text.unwrap(), "E: one\ntwo\n");
+    }
 
     #[test]
     fn collects_what_the_helper_says() {

@@ -71,8 +71,11 @@ msgstr "Ejecuta KUA como usuario normal. Pide la contraseña solo cuando un camb
 msgid "The KUA helper is not installed. See the README to install it."
 msgstr "El ayudante de KUA no está instalado. Mira el README para instalarlo."
 
-msgid "The change failed. See /var/log/kua/helper.log for details."
-msgstr "El cambio falló. Mira /var/log/kua/helper.log para más detalles."
+msgid "See {} for details."
+msgstr "Mira {} para más detalles."
+
+msgid "Start KUA in a terminal to see the reason."
+msgstr "Inicia KUA en una terminal para ver el motivo."
 
 msgid "Installed"
 msgstr "Instalados"

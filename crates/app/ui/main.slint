@@ -85,6 +85,7 @@ component KernelList inherits ListView {
     in property <[KernelRow]> rows;
     // What the button of each row does. The running kernel has none.
     in property <string> action-text;
+    in property <bool> active;
     callback chosen(KernelRow);
 
     for row in root.rows: HorizontalLayout {
@@ -134,6 +135,7 @@ component KernelList inherits ListView {
 
             if !row.running: Button {
                 text: root.action-text;
+                enabled: root.active;
                 accessible-label: root.action-text + " " + row.version;
                 clicked => {
                     root.chosen(row);
@@ -143,7 +145,8 @@ component KernelList inherits ListView {
     }
 }
 
-// A message over the whole window, which blocks everything under it.
+// A message over the whole window. It stops the mouse, and the window disables what is
+// under it, as the keyboard and screen readers would still reach it.
 component Dialog inherits Rectangle {
     in property <string> title;
 
@@ -232,6 +235,7 @@ component NoticeList inherits VerticalLayout {
 component TabHeader inherits Rectangle {
     in property <string> text;
     in property <bool> selected;
+    in property <bool> active;
     callback activated();
     // An arrow key was pressed.
     callback switch-tab();
@@ -245,11 +249,15 @@ component TabHeader inherits Rectangle {
     accessible-label: root.text;
     accessible-item-selectable: true;
     accessible-item-selected: root.selected;
+    accessible-enabled: root.active;
     accessible-action-default => {
-        root.activated();
+        if (root.active) {
+            root.activated();
+        }
     }
 
     keys := FocusScope {
+        enabled: root.active;
         // The focus outline is only for keyboard users.
         focus-on-click: false;
 
@@ -266,6 +274,7 @@ component TabHeader inherits Rectangle {
         }
 
         touch := TouchArea {
+            enabled: root.active;
             clicked => {
                 root.activated();
             }
@@ -297,12 +306,14 @@ component TabHeader inherits Rectangle {
 
 component TabBar inherits HorizontalLayout {
     in-out property <int> current;
+    in property <bool> active;
 
     accessible-role: tab-list;
 
     installed := TabHeader {
         text: @tr("Installed");
         selected: root.current == 0;
+        active: root.active;
         activated => {
             root.current = 0;
         }
@@ -315,6 +326,7 @@ component TabBar inherits HorizontalLayout {
     available := TabHeader {
         text: @tr("Available");
         selected: root.current == 1;
+        active: root.active;
         activated => {
             root.current = 1;
         }
@@ -350,11 +362,15 @@ export component MainWindow inherits Window {
     in property <string> disk-size;
     in property <string> progress-line;
     in property <Ending> ending;
+    // Where the output of the last change is, or empty if it could not be written.
+    in property <string> output-path;
     callback request-change(bool, string, string);
     callback confirm-change();
     callback close-dialog();
     // Kept here, so that switching tabs does not reset them.
     private property <int> current-tab;
+    // No dialog is open.
+    private property <bool> active: root.step == Step.idle;
     private property <bool> show-all;
     private property <string> reason:
         root.unsupported-reason == UnsupportedReason.wsl ? @tr("WSL uses a kernel managed by Windows")
@@ -466,10 +482,12 @@ export component MainWindow inherits Window {
 
             TabBar {
                 current <=> root.current-tab;
+                active: root.active;
             }
 
             if root.current-tab == 0: KernelList {
                 rows: root.installed;
+                active: root.active;
                 action-text: @tr("Remove");
                 chosen(row) => {
                     root.request-change(false, row.package, row.version);
@@ -482,6 +500,7 @@ export component MainWindow inherits Window {
                 CheckBox {
                     text: @tr("Show all flavours");
                     checked <=> root.show-all;
+                    enabled: root.active;
                 }
 
                 property <[KernelRow]> rows: root.show-all ? root.all-available : root.available;
@@ -493,6 +512,7 @@ export component MainWindow inherits Window {
 
                 if self.rows.length > 0: KernelList {
                     rows: parent.rows;
+                    active: root.active;
                     action-text: @tr("Install");
                     chosen(row) => {
                         root.request-change(true, row.package, row.version);
@@ -585,7 +605,8 @@ export component MainWindow inherits Window {
                 : root.ending == Ending.not-authorized ? @tr("You are not allowed to change the system, or the password was wrong.")
                 : root.ending == Ending.busy ? @tr("Another change is running. Try again when it ends.")
                 : root.ending == Ending.missing ? @tr("The KUA helper is not installed. See the README to install it.")
-                : @tr("The change failed. See /var/log/kua/helper.log for details.");
+                : root.output-path != "" ? @tr("See {} for details.", root.output-path)
+                : @tr("Start KUA in a terminal to see the reason.");
             wrap: word-wrap;
             color: Palette.foreground;
         }
@@ -596,6 +617,10 @@ export component MainWindow inherits Window {
 
             if root.step == Step.confirm: Button {
                 text: @tr("Cancel");
+                // The safe answer has the focus, so that a key held too long confirms nothing.
+                init => {
+                    self.focus();
+                }
                 clicked => {
                     root.close-dialog();
                 }
@@ -612,6 +637,9 @@ export component MainWindow inherits Window {
             if root.step != Step.confirm: Button {
                 text: @tr("Close");
                 primary: true;
+                init => {
+                    self.focus();
+                }
                 clicked => {
                     root.close-dialog();
                 }

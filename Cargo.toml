@@ -10,8 +10,8 @@ edition = "2021"
 rust-version = "1.96"
 license = "GPL-3.0-or-later"
 
-# Smaller and faster programs. Nothing here recovers from a panic, and the lock of a
-# helper that is gone is ignored, so a panic can end the program at once.
+# Smaller and faster programs. Nothing here recovers from a panic, and the system
+# releases the lock of a helper that is gone, so a panic can end the program at once.
 [profile.release]
 lto = true
 codegen-units = 1

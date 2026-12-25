@@ -2,9 +2,7 @@
 
 use std::io::{ErrorKind, Read};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,6 +15,9 @@ pub const DEFAULT_MAX_OUTPUT: usize = 8 * 1024 * 1024;
 
 /// How often a running command is checked.
 const POLL: Duration = Duration::from_millis(10);
+/// How long the outputs must be quiet after a command ended, if something it started
+/// still holds them open.
+const GRACE: Duration = Duration::from_millis(500);
 
 /// Result of a finished command.
 #[derive(Debug, Clone, Default)]
@@ -84,78 +85,121 @@ impl SystemRunner {
     }
 }
 
-impl CommandRunner for SystemRunner {
-    fn run(&self, program: &str, args: &[&str]) -> Result<CommandOutput, BackendError> {
+/// Which of its outputs a command wrote to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pipe {
+    Out,
+    Err,
+}
+
+/// Gets what a command prints. An error stops the command.
+type OnOutput<'a> = dyn FnMut(Pipe, &[u8]) -> Result<(), String> + 'a;
+
+impl SystemRunner {
+    /// Runs a command and hands over what it prints, in pieces, as it prints it. An error
+    /// from `on_output` stops the command. Returns whether it succeeded.
+    fn supervise(
+        &self,
+        program: &str,
+        args: &[&str],
+        on_output: &mut OnOutput,
+    ) -> Result<bool, BackendError> {
         let fail = |message: String| BackendError::Command {
             program: program.to_string(),
             message,
         };
-        let timed_out = || fail(format!("timed out after {}", describe(self.timeout)));
 
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(args)
             // The output is parsed, so it must not be translated.
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| fail(error.to_string()))?;
+            .stderr(Stdio::piped());
+        // Its own group, so that `stop` reaches the processes it starts too.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command.spawn().map_err(|error| fail(error.to_string()))?;
         let deadline = Instant::now() + self.timeout;
 
-        // Both outputs are read while the command runs, so that a full pipe cannot block it.
-        let too_much = Arc::new(AtomicBool::new(false));
-        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-            stop(&mut child);
-            return Err(fail("could not read the output".to_string()));
-        };
-        let stdout = read_in_background(stdout, self.max_output, &too_much);
-        let stderr = read_in_background(stderr, self.max_output, &too_much);
-        let too_much_error = || {
-            let limit = self.max_output;
-            fail(format!("printed more than {limit} bytes"))
-        };
-
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => {}
-                Err(error) => {
-                    stop(&mut child);
-                    return Err(fail(error.to_string()));
-                }
-            }
-            if too_much.load(Ordering::SeqCst) {
-                stop(&mut child);
-                return Err(too_much_error());
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                stop(&mut child);
-                return Err(timed_out());
-            }
-            thread::sleep(POLL.min(remaining));
-        };
-
-        // The command is done, but a process it started may still hold the outputs open.
-        // The readers are not waited for beyond the deadline, and end by themselves.
-        let collect = |receiver: Receiver<Vec<u8>>| {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            match receiver.recv_timeout(remaining) {
-                Ok(bytes) => Ok(bytes),
-                Err(RecvTimeoutError::Timeout) => Err(timed_out()),
-                Err(RecvTimeoutError::Disconnected) => {
-                    Err(fail("could not read the output".to_string()))
-                }
-            }
-        };
-        let (stdout, stderr) = (collect(stdout)?, collect(stderr)?);
-        if too_much.load(Ordering::SeqCst) {
-            return Err(too_much_error());
+        // Both outputs are read while the command runs, so that a full pipe cannot block
+        // it. They share one channel, which closes when both outputs are closed.
+        let (sender, pieces) = mpsc::sync_channel(16);
+        if let Some(stdout) = child.stdout.take() {
+            read_in_background(stdout, Pipe::Out, sender.clone());
+        }
+        if let Some(stderr) = child.stderr.take() {
+            read_in_background(stderr, Pipe::Err, sender);
         }
 
+        let mut status = None;
+        let mut closed = false;
+        let mut last_output = Instant::now();
+        loop {
+            match pieces.recv_timeout(POLL) {
+                Ok((pipe, bytes)) => {
+                    last_output = Instant::now();
+                    if let Err(message) = on_output(pipe, &bytes) {
+                        if status.is_none() {
+                            stop(&mut child);
+                        }
+                        return Err(fail(message));
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    closed = true;
+                    thread::sleep(POLL);
+                }
+            }
+
+            if status.is_none() {
+                match child.try_wait() {
+                    Ok(None) => {}
+                    Ok(ended) => {
+                        status = ended;
+                        last_output = Instant::now();
+                    }
+                    Err(error) => {
+                        stop(&mut child);
+                        return Err(fail(error.to_string()));
+                    }
+                }
+            }
+            let late = Instant::now() >= deadline;
+            match status {
+                // The exit of the command counts, not the end of its output: a process it
+                // left in the background can hold the outputs open for as long as it runs.
+                Some(status) if closed || late || last_output.elapsed() >= GRACE => {
+                    return Ok(status.success());
+                }
+                None if late => {
+                    stop(&mut child);
+                    return Err(fail(format!("timed out after {}", describe(self.timeout))));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl CommandRunner for SystemRunner {
+    fn run(&self, program: &str, args: &[&str]) -> Result<CommandOutput, BackendError> {
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let success = self.supervise(program, args, &mut |pipe, bytes| {
+            let output = match pipe {
+                Pipe::Out => &mut stdout,
+                Pipe::Err => &mut stderr,
+            };
+            if output.len() + bytes.len() > self.max_output {
+                return Err(format!("printed more than {} bytes", self.max_output));
+            }
+            output.extend_from_slice(bytes);
+            Ok(())
+        })?;
         Ok(CommandOutput {
-            success: status.success(),
+            success,
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
         })
@@ -169,134 +213,69 @@ impl CommandRunner for SystemRunner {
         args: &[&str],
         on_line: &mut dyn FnMut(&str),
     ) -> Result<bool, BackendError> {
-        let fail = |message: String| BackendError::Command {
-            program: program.to_string(),
-            message,
-        };
-        let timed_out = || fail(format!("timed out after {}", describe(self.timeout)));
-
-        let mut child = Command::new(program)
-            .args(args)
-            .env("LC_ALL", "C")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| fail(error.to_string()))?;
-        let deadline = Instant::now() + self.timeout;
-        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-            stop(&mut child);
-            return Err(fail("could not read the output".to_string()));
-        };
-
-        // Both outputs end up in one channel, which closes when both pipes are closed.
-        let (sender, lines) = mpsc::channel();
-        read_lines_in_background(stdout, sender.clone());
-        read_lines_in_background(stderr, sender);
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            match lines.recv_timeout(remaining) {
-                Ok(line) => on_line(&line),
-                Err(RecvTimeoutError::Timeout) => {
-                    stop(&mut child);
-                    return Err(timed_out());
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let result = self.supervise(program, args, &mut |pipe, bytes| {
+            let line = match pipe {
+                Pipe::Out => &mut out,
+                Pipe::Err => &mut err,
+            };
+            for &byte in bytes {
+                // Progress bars use a carriage return to draw over themselves.
+                let ends = byte == b'\n' || byte == b'\r';
+                if !ends {
+                    line.push(byte);
                 }
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
-        }
-
-        // The outputs are closed, so the command is ending.
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return Ok(status.success()),
-                Ok(None) => {}
-                Err(error) => {
-                    stop(&mut child);
-                    return Err(fail(error.to_string()));
+                if ends && !line.is_empty() || line.len() >= MAX_LINE {
+                    on_line(&String::from_utf8_lossy(line));
+                    line.clear();
                 }
             }
-            if Instant::now() >= deadline {
-                stop(&mut child);
-                return Err(timed_out());
-            }
-            thread::sleep(POLL);
+            Ok(())
+        });
+        // Last lines without a line break.
+        for line in [out, err].iter().filter(|line| !line.is_empty()) {
+            on_line(&String::from_utf8_lossy(line));
         }
+        result
     }
 }
 
-/// Reads `pipe` on its own thread and sends each line. A carriage return also ends a
-/// line, as progress bars use it to draw over themselves.
-fn read_lines_in_background(mut pipe: impl Read + Send + 'static, sender: Sender<String>) {
+/// Reads `pipe` on its own thread and sends what it reads, until the pipe is closed or
+/// nobody listens any more.
+fn read_in_background(
+    mut pipe: impl Read + Send + 'static,
+    name: Pipe,
+    sender: SyncSender<(Pipe, Vec<u8>)>,
+) {
     thread::spawn(move || {
-        let send = |line: &mut Vec<u8>| {
-            let text = String::from_utf8_lossy(line).into_owned();
-            line.clear();
-            // The receiver is gone if the command was stopped.
-            sender.send(text).is_ok()
-        };
-        let mut line = Vec::new();
         let mut chunk = [0_u8; 8192];
         loop {
             match pipe.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(count) => {
-                    for &byte in &chunk[..count] {
-                        let ends = byte == b'\n' || byte == b'\r';
-                        if !ends {
-                            line.push(byte);
-                        }
-                        if (ends && !line.is_empty() || line.len() >= MAX_LINE) && !send(&mut line)
-                        {
-                            return;
-                        }
+                    if sender.send((name, chunk[..count].to_vec())).is_err() {
+                        break;
                     }
                 }
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
         }
-        if !line.is_empty() {
-            send(&mut line);
-        }
     });
 }
 
-/// Kills the command and collects its exit status, so that no zombie is left.
+/// Kills the command and the processes it started, and collects its exit status, so that
+/// no zombie is left. Only for a command whose status was not collected yet, as its id
+/// can belong to another process afterwards.
 fn stop(child: &mut Child) {
-    // Both fail if the command already ended, which is the wanted state anyway.
+    // These fail if the command already ended, which is the wanted state anyway.
+    #[cfg(unix)]
+    let _ = rustix::process::kill_process_group(
+        rustix::process::Pid::from_child(child),
+        rustix::process::Signal::KILL,
+    );
     let _ = child.kill();
     let _ = child.wait();
-}
-
-/// Reads `pipe` to the end on its own thread, and sends what was read.
-///
-/// Stops and sets `too_much` as soon as more than `max` bytes are read.
-fn read_in_background(
-    mut pipe: impl Read + Send + 'static,
-    max: usize,
-    too_much: &Arc<AtomicBool>,
-) -> Receiver<Vec<u8>> {
-    let (sender, receiver) = mpsc::channel();
-    let too_much = Arc::clone(too_much);
-    thread::spawn(move || {
-        let mut data = Vec::new();
-        let mut chunk = [0_u8; 8192];
-        loop {
-            match pipe.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(count) if data.len() + count > max => {
-                    too_much.store(true, Ordering::SeqCst);
-                    break;
-                }
-                Ok(count) => data.extend_from_slice(&chunk[..count]),
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                Err(_) => break,
-            }
-        }
-        // The receiver is gone if the command was stopped.
-        let _ = sender.send(data);
-    });
-    receiver
 }
 
 /// `60s` or `250ms`.
@@ -408,11 +387,35 @@ mod tests {
         #[test]
         fn does_not_wait_for_a_process_that_keeps_the_output_open() {
             // The shell ends at once, but the `sleep` it started holds the pipes.
-            let runner = SystemRunner::default().with_timeout(Duration::from_millis(300));
+            let runner = SystemRunner::default();
             let start = Instant::now();
-            let result = shell(&runner, "sleep 3 & echo started");
-            assert_eq!(error_message(result), "timed out after 300ms");
-            assert!(seconds_since(start) < 2.5, "took {}s", seconds_since(start));
+            let output = shell(&runner, "sleep 20 & echo started").unwrap();
+            assert!(output.success);
+            assert_eq!(output.stdout, "started\n");
+            // The same for a command that is streamed, and its exit status counts.
+            let (result, lines) = stream(&runner, "sleep 20 & echo started; exit 3");
+            assert_eq!(result, Ok(false));
+            assert_eq!(texts(&lines), ["started"]);
+            assert!(
+                seconds_since(start) < 10.0,
+                "took {}s",
+                seconds_since(start)
+            );
+        }
+
+        #[test]
+        fn stops_what_the_command_started_too() {
+            // As `apt-get` does with `dpkg`: the shell waits for another process.
+            let runner = SystemRunner::default().with_timeout(Duration::from_millis(1000));
+            let (result, lines) = stream(&runner, "sleep 30 & echo $!; wait");
+            assert!(result.is_err());
+            let process = Path::new("/proc").join(&lines[0].1);
+            // Whoever adopts the process may need a moment to clear it, so a zombie is fine.
+            let start = Instant::now();
+            while fs::read_to_string(process.join("stat")).is_ok_and(|s| !s.contains(") Z")) {
+                assert!(seconds_since(start) < 5.0, "it still runs");
+                thread::sleep(POLL);
+            }
         }
 
         #[test]

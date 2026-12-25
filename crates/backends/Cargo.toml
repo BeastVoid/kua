@@ -8,3 +8,7 @@ license.workspace = true
 
 [dependencies]
 kua-core = { path = "../core" }
+
+[target.'cfg(unix)'.dependencies]
+# Process groups and sessions, which the standard library has only in part.
+rustix = { version = "1", features = ["process"] }

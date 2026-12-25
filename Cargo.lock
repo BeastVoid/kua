@@ -2340,6 +2340,7 @@ name = "kua-backends"
 version = "0.2.0"
 dependencies = [
  "kua-core",
+ "rustix 1.1.6",
 ]
 
 [[package]]
@@ -2352,6 +2353,7 @@ version = "0.2.0"
 dependencies = [
  "kua-backends",
  "kua-core",
+ "rustix 1.1.6",
 ]
 
 [[package]]

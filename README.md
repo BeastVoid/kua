@@ -95,15 +95,18 @@ also installs the packages that the running kernel has, if they are offered for 
 drivers, headers (which DKMS drivers such as NVIDIA are built with) and modules such as ZFS.
 Removing one purges the kernel and the packages that belong only to it (its modules and
 headers). It is simulated first, and refused if `apt` would remove anything else, such as the
-`linux-image-generic` metapackage that depends on the newest kernel. Headers shared
-by several flavours stay, and `sudo apt autoremove` removes them when no kernel needs them. Before an installation, the
-helper asks `apt` for the download and disk sizes and checks the free space with them.
+`linux-image-generic` metapackage that depends on the newest kernel. Headers shared by several
+flavours stay, and `sudo apt autoremove` removes them when no kernel needs them. Before an
+installation, the helper asks `apt` for the download and disk sizes and checks the free space with
+them. A change goes on if you close KUA or press Ctrl+C in its terminal, as stopping it halfway can
+leave a kernel that does not start.
 
-The log can only be read by root. Each change writes a `start` line before it is made, and an
-`end` line with the result after it. If the `start` line cannot be written, the change does not
+What `apt` printed in the last change is in `~/.local/state/kua/last-change.log`.
+
+Only root can read the log of the helper. Each change writes a `start` line before it is made, and
+an `end` line with the result after it. If the `start` line cannot be written, the change does not
 happen. When the log reaches 1 MiB it becomes `helper.log.1` and a new one starts, so it never
-takes more than 2 MiB. Right before a change the helper reads the system again, and refuses the
-change if it is no longer allowed.
+takes more than 2 MiB.
 
 ## Testing
 
