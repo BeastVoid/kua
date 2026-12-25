@@ -294,6 +294,8 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let window = MainWindow::new()?;
+    // The name of the menu entry, so that the desktop shows its icon for the window.
+    slint::set_xdg_app_id("kua")?;
     // Only possible once a window exists. English needs no translation.
     let language = language::select(|name| std::env::var(name).ok());
     if let Err(error) = slint::select_bundled_translation(language) {

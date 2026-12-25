@@ -6,6 +6,7 @@
 #
 #   vm.sh check               copy the project, then run fmt, clippy, the tests and the build
 #   vm.sh change <package>    install and remove a kernel with the helper, and check both
+#   vm.sh reboot [release]    restart, once into that kernel if given, and show what started
 #   vm.sh start [locale]      start the app on a virtual screen, in a terminal of its own
 #   vm.sh x <arguments>       send xdotool commands to the app: x mousemove 477 164 click 1
 #   vm.sh password            type the password in the polkit window
@@ -14,9 +15,9 @@
 #   vm.sh clean               stop the app and remove the helper, its log and the lock
 #
 # `change` and what follows need the build of `check`, and `apt`. The window needs xvfb,
-# xdotool, imagemagick and policykit-1-gnome in the machine.
+# xdotool, imagemagick and policykit-1-gnome or mate-polkit in the machine.
 #
-# `change`, `start`, `password` and `clean` ask for the password of the user, or read it
+# `change`, `reboot`, `start`, `password` and `clean` ask for the password of the user, or read it
 # from the standard input. It is never stored, and never an argument.
 set -euo pipefail
 
@@ -62,6 +63,26 @@ copy_project() {
     # rsync only touches the files whose content changed, so that cargo rebuilds no more.
     tar -C "$root" -cf - --exclude=./target --exclude=./.git --exclude=./docs --exclude=./CLAUDE.md . |
         remote "bash -c 'set -e; cd; rm -rf kua-dev/new; mkdir -p kua-dev/new kua-dev/src; tar -xmf - -C kua-dev/new; rsync -rlpc --delete kua-dev/new/ kua-dev/src/; rm -rf kua-dev/new'"
+}
+
+# Waits until the machine is back, and shows the kernel it started.
+reboot_vm() {
+    local before after='' code=0 _
+    # Not from the standard input, which has the password.
+    before=$(remote cat /proc/sys/kernel/random/boot_id </dev/null)
+    with_password restart "$@" || code=$?
+    # 255: the machine closed the connection first.
+    [ "$code" -eq 0 ] || [ "$code" -eq 255 ] || exit "$code"
+    for _ in $(seq 40); do
+        sleep 3
+        after=$(remote cat /proc/sys/kernel/random/boot_id 2>/dev/null) || continue
+        [ "$after" = "$before" ] || break
+    done
+    [ -n "$after" ] && [ "$after" != "$before" ] || fail "the machine did not restart"
+    after=$(remote uname -r)
+    echo "running $after"
+    remote systemctl --failed --no-legend
+    [ $# -eq 0 ] || [ "$after" = "$1" ] || fail "expected $1"
 }
 
 # --- In the machine ---------------------------------------------------------------------
@@ -133,8 +154,32 @@ change() {
     echo "change ok"
 }
 
+# The first id of the GRUB menu that starts with this text.
+menu_id() {
+    awk -F "'" -v id="$1" '{ for (i = 2; i <= NF; i++) if (index($i, id) == 1) { print $i; exit } }' "$RUN/grub.cfg"
+}
+
+restart() {
+    local menu entry
+    become_root
+    if [ $# -gt 0 ]; then
+        mkdir -p "$RUN"
+        sudo -n cat /boot/grub/grub.cfg >"$RUN/grub.cfg"
+        menu=$(menu_id gnulinux-advanced-)
+        entry=$(menu_id "gnulinux-$1-advanced-")
+        [ -n "$menu" ] && [ -n "$entry" ] || fail "$1 is not in the menu of GRUB"
+        sudo -n grub-reboot "$menu>$entry"
+    fi
+    # What it lists is gone after the restart, and other programs can get the same numbers.
+    stop
+    sudo -n systemctl reboot
+}
+
 start() {
     local agent=/usr/lib/policykit-1-gnome/polkit-gnome-authentication-agent-1
+    # Debian 13 only has the one of MATE.
+    [ -x "$agent" ] || agent=/usr/libexec/polkit-mate-authentication-agent-1
+    [ -x "$agent" ] || fail "install policykit-1-gnome or mate-polkit"
     stop
     become_root
     sudo -n sh "$DEV/src/contrib/install-helper.sh" "$BIN/kua-helper"
@@ -200,6 +245,7 @@ command=${1:-}
 case $command in
     change | shot) [ $# -eq 1 ] || usage ;;
     x) [ $# -gt 0 ] || usage ;;
+    reboot | restart) [ $# -le 1 ] || usage ;;
     check | start | password | ctrl-c | clean) ;;
     *) usage ;;
 esac
@@ -215,6 +261,7 @@ else
     case $command in
         check) copy_project && in_vm check </dev/null ;;
         change | start | password | clean) with_password "$command" "$@" ;;
+        reboot) reboot_vm "$@" ;;
         shot) in_vm shot screen </dev/null >"$1" ;;
         *) in_vm "$command" "$@" </dev/null ;;
     esac

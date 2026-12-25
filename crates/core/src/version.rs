@@ -36,7 +36,7 @@ impl KernelVersion {
             rest = after;
         }
         // The architecture suffix is not part of the revision.
-        for suffix in [".x86_64", ".i686"] {
+        for suffix in [".x86_64", ".i686", "-amd64", "-686-pae", "-686"] {
             rest = rest.strip_suffix(suffix).unwrap_or(rest);
         }
         let (stage, rest) = split_stage(rest);
@@ -188,6 +188,15 @@ mod tests {
         assert_ascending(&["6.9.0", "6.10.0", "6.10.2", "6.10.10", "7.0"]);
         assert_ascending(&["7.3.0-9-generic", "7.3.0-15-generic"]);
         assert_ascending(&["6.12.1-arch1-1", "6.12.1-arch1-2", "6.12.1-arch2-1"]);
+    }
+
+    #[test]
+    fn the_architecture_is_not_part_of_the_revision() {
+        for end in ["amd64", "rt-amd64", "686", "686-pae"] {
+            let revisions = ["deb13", "deb13.1", "deb13.2", "deb14"];
+            let versions = revisions.map(|revision| format!("6.12.90+{revision}-{end}"));
+            assert_ascending(&versions.each_ref().map(String::as_str));
+        }
     }
 
     #[test]
