@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=KUA
+GenericName=Kernel Upgrade App
+Comment=Install and remove Linux kernels
+Comment[es]=Instalar y quitar kernels de Linux
+Exec=kua
+Icon=kua
+Terminal=false
+Categories=System;PackageManager;
+Keywords=kernel;linux;upgrade;
+StartupWMClass=kua

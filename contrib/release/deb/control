@@ -1,0 +1,16 @@
+Package: kua
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: BeastVoid <https://github.com/BeastVoid/kua>
+Installed-Size: @SIZE@
+Section: admin
+Priority: optional
+Homepage: https://github.com/BeastVoid/kua
+Depends: libc6 (>= 2.35), libfontconfig1, libgcc-s1, libwayland-client0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, pkexec | policykit-1
+Recommends: libegl1, libgl1, libwayland-egl1
+Description: Kernel Upgrade App
+ A simple app to install and remove Linux kernels. Made for almost every common
+ distro that uses the x86 or x86_64 architecture.
+ .
+ Una aplicación simple para instalar y quitar kernels de Linux. Hecha para casi
+ todas las distros comunes que usan la arquitectura x86 o x86_64.

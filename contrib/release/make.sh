@@ -1,9 +1,9 @@
 #!/bin/sh
-# Builds the release archive and tests it, both in containers. Needs podman or docker.
+# Builds the release archive and the Debian package, and tests them, all in containers. Needs podman or docker.
 #
 #   sh contrib/release/make.sh [output folder]    default: target/dist
 #
-# With KUA_SKIP_TESTS=1 it does not run the tests of the project, only those of the archive.
+# With KUA_SKIP_TESTS=1 it does not run the tests of the project, only those of the release files.
 #
 # The release workflow runs this too, so a release can be tried out on any Linux system.
 set -eu
@@ -36,8 +36,8 @@ rm -f "$out"/KUA-*
 run -e "KUA_SKIP_TESTS=${KUA_SKIP_TESTS:-}" -v "$root:/src:ro" -v "$out:/out" \
     "$BUILD_IMAGE" sh /src/contrib/release/build.sh
 for image in $TEST_IMAGES; do
-    echo "Testing the archive in $image"
+    echo "Testing the release in $image"
     run -v "$root/contrib/release:/scripts:ro" -v "$out:/out:ro" "$image" sh /scripts/test.sh
 done
-echo "Release archive in $out:"
+echo "Release files in $out:"
 ls -l "$out"

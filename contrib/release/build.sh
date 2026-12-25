@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the release archive. Runs as root in the container that make.sh starts, with the
+# Builds the release archive and the Debian package. Runs as root in the container that make.sh starts, with the
 # project in /src (read only) and the result in /out.
 set -eu
 
@@ -31,5 +31,25 @@ install -m 0644 LICENSE README.md "$dir"
 
 # Owned by root, so that the archive has nothing of the machine that built it.
 tar -C /tmp --sort=name --owner=0 --group=0 --numeric-owner -czf "/out/$name.tar.gz" "$name"
+
+# The same programs as a Debian package, with an entry in the applications menu.
+deb=/tmp/deb
+install -D -m 0755 /build/release/kua "$deb/usr/bin/kua"
+install -D -m 0755 /build/release/kua-helper "$deb/usr/libexec/kua/kua-helper"
+install -D -m 0644 contrib/polkit/org.kua.helper.policy \
+    "$deb/usr/share/polkit-1/actions/org.kua.helper.policy"
+install -D -m 0644 contrib/release/deb/kua.desktop "$deb/usr/share/applications/kua.desktop"
+install -D -m 0644 assets/kua.svg "$deb/usr/share/icons/hicolor/scalable/apps/kua.svg"
+install -D -m 0644 LICENSE "$deb/usr/share/doc/kua/copyright"
+size=$(du -sk "$deb" | cut -f 1)
+install -d "$deb/DEBIAN"
+sed -e "s/@VERSION@/$version/" -e "s/@ARCH@/$(dpkg --print-architecture)/" \
+    -e "s/@SIZE@/$size/" contrib/release/deb/control > "$deb/DEBIAN/control"
+install -m 0755 contrib/release/deb/postrm "$deb/DEBIAN/postrm"
+# The default compression of Ubuntu is not known by every Debian tool.
+dpkg-deb --root-owner-group -Zxz --build "$deb" "/out/$name.deb"
+
 cd /out
-sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+for file in "$name.tar.gz" "$name.deb"; do
+    sha256sum "$file" > "$file.sha256"
+done

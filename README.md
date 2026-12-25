@@ -2,10 +2,11 @@
 
 A simple app to update or change the Linux kernel, written in Rust.
 
-> **Status: early development.** KUA only works on Debian-based systems (`apt`: Debian,
-> Ubuntu, Linux Mint) for now. The app lists your kernels. The part that installs and removes
-> them is finished and tested, but the screens to use it are not, so the app itself does not
-> change anything yet. Fedora and Arch support is planned for 0.4.
+![KUA with the kernels that can be installed](assets/screenshot.png)
+
+> **Status: early development.** KUA lists, installs and removes kernels, but only on Debian-based
+> systems (`apt`: Debian, Ubuntu, Linux Mint) for now. Fedora and Arch support is planned for 0.4.
+> Keep a kernel that you know works, so you can start it from the boot menu if a new one fails.
 
 ## Supported systems
 
@@ -25,22 +26,38 @@ Virtual machines work.
 
 ## Download
 
-There is no release yet. They start with 0.3.0, so until then, build from source.
-Later, get the latest version from the [GitHub Releases page](https://github.com/BeastVoid/kua/releases).
+Get the latest version from the [GitHub Releases page](https://github.com/BeastVoid/kua/releases).
+It works on x86_64 systems such as Ubuntu 22.04, Linux Mint 21, Debian 12 and later versions.
 Versions below 1.0 are pre-releases.
 
+### Package (recommended)
+
+1. Download the file that ends in `.deb`.
+2. Open it with a double click and install it. If that does not work, or the installer closes
+   without installing KUA, open a terminal in the download folder and run
+   `sudo apt install ./KUA-*-x86_64.deb`.
+3. Open KUA from the applications menu.
+
+To update KUA, install the package of the new version in the same way. To remove it, run
+`sudo apt remove kua`, or `sudo apt purge kua` to also delete the log of the changes.
+
+### Archive
+
+The `.tar.gz` file has the same programs, to use KUA without installing a package. It needs
+`libfontconfig1` and `pkexec`, which most desktop systems have.
+
 ```sh
-sha256sum -c KUA-*-x86_64.tar.gz.sha256
 tar -xzf KUA-*-x86_64.tar.gz
 cd KUA-*-x86_64
 sudo sh contrib/install-helper.sh
 ./kua
 ```
 
-The archive is for x86_64 systems with glibc 2.35 or newer, such as Ubuntu 22.04, Debian 12 and
-later versions. It needs `libfontconfig1` and `pkexec`, which most desktop systems have. The
-second to last command installs [the helper](#the-helper). Without it, KUA shows the kernels but
-cannot change them. Install it again after downloading a new version.
+The second to last command installs [the helper](#the-helper). Without it, KUA shows the kernels
+but cannot change them. Install it again after downloading a new version. Do not use this script
+if you installed the package, which has its own helper.
+
+To check a download, get its `.sha256` file too and run `sha256sum -c` with the name of that file.
 
 ## Languages
 
@@ -73,7 +90,7 @@ asks for your password only when a change needs it.
 
 Run the tests with `cargo test --workspace`.
 
-`sh contrib/release/make.sh` builds the release archive in an Ubuntu 22.04 container and tests it
+`sh contrib/release/make.sh` builds the release files in an Ubuntu 22.04 container and tests them
 in clean Ubuntu 22.04 and Debian 12 ones. It needs `podman` or `docker`, and writes to `target/dist`.
 
 ### The helper
@@ -81,7 +98,8 @@ in clean Ubuntu 22.04 and Debian 12 ones. It needs `podman` or `docker`, and wri
 Changing kernels needs root. KUA does it through `kua-helper`, which asks for your password with
 `polkit`, so `pkexec` must be installed (it is on most desktop systems, but maybe not on a
 minimal one). It only accepts a fixed set of operations, checks them again with the safety rules
-and logs every change to `/var/log/kua/helper.log`. To install it from your build:
+and logs every change to `/var/log/kua/helper.log`. The package includes it. To install it from your
+build:
 
 ```sh
 sudo sh contrib/install-helper.sh
@@ -110,15 +128,16 @@ takes more than 2 MiB.
 
 ## Testing
 
-KUA is tested on three virtual machines, one for each package manager it will support:
+KUA is tested on four virtual machines, which cover each package manager it will support:
 
 | Package manager | OS | Desktop | Tested |
 |---|---|---|---|
 | `apt` | Xubuntu 26.10 | Xfce | Everything, including real kernel installs and removals |
+| `apt` | LMDE 7 (Debian 13) | Cinnamon | Everything, including real kernel installs and removals |
 | `dnf` | Fedora 45 Workstation | GNOME | System detection and the window |
 | `pacman` | CachyOS (Arch-based) | KDE Plasma | System detection and the window |
 
-Fedora and CachyOS get the same tests as Xubuntu once their support is added in 0.4.
+Fedora and CachyOS get the same tests once their support is added in 0.4.
 
 ## Roadmap
 
@@ -126,9 +145,9 @@ Fedora and CachyOS get the same tests as Xubuntu once their support is added in 
 |---|---|---|
 | 0.1 | Project setup and system detection | Done |
 | 0.2 | Read-only graphical interface | Done |
-| 0.3 | Install and remove kernels with `apt` | In progress |
-| 0.4 | `dnf` and `pacman` support | Planned |
-| 0.5 | Default boot entry, driver checks, modules | Planned |
+| 0.3 | Install and remove kernels with `apt` | Done |
+| 0.4 | `dnf` and `pacman` support, default kernel with GRUB | Planned |
+| 0.5 | Default kernel with systemd-boot, driver checks, modules | Planned |
 | 0.6 | RC/beta kernels and alternative sources (off by default) | Planned |
 | 1.0 | AppImage release | Planned |
 | 1.1 | Custom patches (off by default) | Planned |
@@ -136,16 +155,7 @@ Fedora and CachyOS get the same tests as Xubuntu once their support is added in 
 
 ## Contributing
 
-Issues and pull requests are welcome. Open pull requests against the `develop` branch. Before a
-pull request, run:
-
-```sh
-cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-```
-
-CI runs the same checks, and also `cargo audit` for known vulnerabilities in the dependencies.
+Issues, questions and suggestions are welcome.
 
 ## License
 

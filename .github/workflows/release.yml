@@ -1,13 +1,14 @@
 name: Release
 
 # Publishes a release when main receives a version that has none yet. Pull requests that
-# change how it is made only build and test the archive.
+# change how it is made only build and test the files.
 on:
   push:
     branches: [main]
   pull_request:
     paths:
       - ".github/workflows/release.yml"
+      - "assets/kua.svg"
       - "contrib/**"
       - "Cargo.toml"
 
@@ -20,7 +21,7 @@ concurrency:
 
 jobs:
   build:
-    # The archive is built in a container with an older distro, see contrib/release.
+    # The files are built in a container with an older distro, see contrib/release.
     runs-on: ubuntu-latest
     env:
       # Earlier versions cannot install kernels yet.
@@ -54,7 +55,7 @@ jobs:
             echo "publish=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build and test the archive
+      - name: Build and test the release files
         if: steps.version.outputs.build == 'true'
         env:
           # CI runs them on pull requests already. A release never skips them.
@@ -88,14 +89,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          archive="dist/KUA-$VERSION-x86_64.tar.gz"
-
           # Versions below 1.0 are marked as pre-releases.
           flags=()
           if [[ $VERSION == 0.* ]]; then
             flags+=(--prerelease)
           fi
-          gh release create "v$VERSION" "$archive" "$archive.sha256" \
+          gh release create "v$VERSION" "dist/KUA-$VERSION-"* \
             --target "$GITHUB_SHA" \
             --title "KUA $VERSION" \
             --generate-notes \
