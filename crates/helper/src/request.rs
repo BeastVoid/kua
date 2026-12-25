@@ -5,7 +5,9 @@ use std::fmt;
 
 use kua_core::protocol::Action;
 
-pub const USAGE: &str = "usage: kua-helper [check] <install|remove> <package>";
+pub const USAGE: &str =
+    "usage: kua-helper [check] <install|remove|set-default|start-once> <package>
+       kua-helper [check] always-newest";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -19,7 +21,19 @@ pub enum Mode {
 pub struct Request {
     pub mode: Mode,
     pub action: Action,
+    /// Empty for an operation that takes none.
     pub package: String,
+}
+
+/// As it is written to the log.
+impl fmt::Display for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.action)?;
+        if self.action.takes_package() {
+            write!(f, " {}", self.package)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,13 +62,17 @@ impl Request {
             [first, rest @ ..] if first == "check" => (Mode::Check, rest),
             _ => (Mode::Execute, args),
         };
-        let [action, package] = rest else {
-            return Err(InvalidRequest("wrong number of arguments".to_string()));
-        };
-        let action = action
+        let wrong_count = || InvalidRequest("wrong number of arguments".to_string());
+        let (action, rest) = rest.split_first().ok_or_else(wrong_count)?;
+        let action: Action = action
             .parse()
             .map_err(|()| InvalidRequest(format!("unknown operation {action:?}")))?;
-        if !is_kernel_package(package) {
+        let package = match rest {
+            [package] if action.takes_package() => package,
+            [] if !action.takes_package() => &String::new(),
+            _ => return Err(wrong_count()),
+        };
+        if action.takes_package() && !is_kernel_package(package) {
             return Err(InvalidRequest(format!("not a kernel package: {package:?}")));
         }
 
@@ -105,6 +123,23 @@ mod tests {
         let request = parse(&["check", "remove", "linux-image-unsigned-7.3.0-9-generic"]).unwrap();
         assert_eq!(request.mode, Mode::Check);
         assert_eq!(request.action, Action::Remove);
+    }
+
+    #[test]
+    fn accepts_the_changes_of_the_default() {
+        for action in ["set-default", "start-once"] {
+            let request = parse(&[action, "linux-image-7.3.0-16-generic"]).unwrap();
+            assert_eq!(
+                request.to_string(),
+                format!("{action} linux-image-7.3.0-16-generic")
+            );
+            assert!(parse(&[action]).is_err());
+            assert!(parse(&[action, "gnulinux-advanced-1>gnulinux-2"]).is_err());
+        }
+        let request = parse(&["check", "always-newest"]).unwrap();
+        assert_eq!(request.action, Action::AlwaysNewest);
+        assert_eq!(request.to_string(), "always-newest");
+        assert!(parse(&["always-newest", "linux-image-7.3.0-16-generic"]).is_err());
     }
 
     #[test]

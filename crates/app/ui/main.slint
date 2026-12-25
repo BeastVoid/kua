@@ -6,11 +6,16 @@ export struct KernelRow {
     running: bool,
     older: bool,
     release-candidate: bool,
+    // The user chose it to start by default.
+    is-default: bool,
 }
 
 export enum UnsupportedReason { none, wsl, container, immutable, architecture, distro }
 
 export enum ListState { ready, loading, unavailable, failed }
+
+// What the user can ask for.
+export enum Change { install, remove, set-default, start-once, always-newest }
 
 // Where a kernel change is, from the first question to the end.
 export enum Step { idle, checking, confirm, blocked, running, finished }
@@ -31,6 +36,10 @@ export enum ProblemKind {
     other-flavour,
     upgrades,
     space-unknown,
+    default-kernel,
+    other-default,
+    not-in-boot-menu,
+    once-would-stay,
 }
 
 export struct Notice {
@@ -122,20 +131,76 @@ component ListRow inherits Rectangle {
     }
 }
 
+// A button that opens a menu with what to start by default.
+component BootMenu inherits HorizontalLayout {
+    in property <KernelRow> kernel;
+    in property <bool> active;
+    in property <bool> has-choice;
+    callback chosen(Change);
+
+    menu := ContextMenuArea {
+        enabled: root.active;
+
+        Menu {
+            MenuItem {
+                title: @tr("Set as default");
+                enabled: !root.kernel.is-default;
+                activated => {
+                    root.chosen(Change.set-default);
+                }
+            }
+            MenuItem {
+                title: @tr("Start once");
+                activated => {
+                    root.chosen(Change.start-once);
+                }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: @tr("Always the newest");
+                enabled: root.has-choice;
+                activated => {
+                    root.chosen(Change.always-newest);
+                }
+            }
+        }
+
+        Button {
+            text: "...";
+            enabled: root.active;
+            accessible-label: @tr("Startup options of {}", root.kernel.version);
+            clicked => {
+                menu.show({ x: 0, y: self.height });
+            }
+
+            Tooltip {
+                Tip {
+                    text: @tr("Choose which kernel starts.");
+                }
+            }
+        }
+    }
+}
+
 component KernelList inherits ListView {
     in property <[KernelRow]> rows;
     // What the button of each row does. The running kernel has none.
     in property <string> action-text;
     in property <string> action-tip;
     in property <bool> active;
+    // The menu with what to start is shown, and has something to undo.
+    in property <bool> has-boot-menu;
+    in property <bool> has-choice;
     callback chosen(KernelRow);
+    callback boot-chosen(KernelRow, Change);
 
     for row[index] in root.rows: ListRow {
         index: index;
         accessible-role: list-item;
         accessible-label: row.version + ", " + row.package
             + (row.running ? ", " + @tr("Running") : "")
-            + (row.older ? ", " + @tr("Older") : "");
+            + (row.older ? ", " + @tr("Older") : "")
+            + (row.is-default ? ", " + @tr("Default") : "");
 
         VerticalLayout {
             horizontal-stretch: 1;
@@ -171,6 +236,10 @@ component KernelList inherits ListView {
                     text: @tr("Older");
                     tip: @tr("Older than the kernel in use.");
                 }
+                if row.is-default: Badge {
+                    text: @tr("Default");
+                    tip: @tr("This kernel starts by default.");
+                }
             }
         }
 
@@ -189,6 +258,19 @@ component KernelList inherits ListView {
                     Tip {
                         text: root.action-tip;
                     }
+                }
+            }
+        }
+
+        if root.has-boot-menu: VerticalLayout {
+            alignment: center;
+
+            BootMenu {
+                kernel: row;
+                active: root.active;
+                has-choice: root.has-choice;
+                chosen(change) => {
+                    root.boot-chosen(row, change);
                 }
             }
         }
@@ -273,6 +355,18 @@ component NoticeList inherits VerticalLayout {
         }
         if (notice.kind == ProblemKind.upgrades) {
             return @tr("These installed packages will be upgraded too: {}.", notice.packages);
+        }
+        if (notice.kind == ProblemKind.default-kernel) {
+            return @tr("This kernel is the default one. Choose another default first.");
+        }
+        if (notice.kind == ProblemKind.other-default) {
+            return @tr("Another kernel is set as the default, so this one will not start by itself.");
+        }
+        if (notice.kind == ProblemKind.not-in-boot-menu) {
+            return @tr("This kernel was not found in the boot menu of GRUB.");
+        }
+        if (notice.kind == ProblemKind.once-would-stay) {
+            return @tr("GRUB cannot write to the disk of /boot, so this kernel would start every time and not once.");
         }
         return @tr("The free space could not be checked.");
     }
@@ -402,11 +496,15 @@ export component MainWindow inherits Window {
     // The lists are only shown when ready.
     in property <ListState> list-state;
     in property <[KernelRow]> installed;
+    // GRUB starts the system, the user chose what to start, and that is a default.
+    in property <bool> has-grub;
+    in property <bool> has-choice;
+    in property <bool> has-default;
     in property <[KernelRow]> available;
     in property <[KernelRow]> all-available;
     // The kernel change in progress, which is set by the app.
     in property <Step> step;
-    in property <bool> installing;
+    in property <Change> change;
     in property <string> target-version;
     in property <string> target-package;
     in property <[Notice]> notices;
@@ -417,9 +515,42 @@ export component MainWindow inherits Window {
     in property <Ending> ending;
     // Where the output of the last change is, or empty if it could not be written.
     in property <string> output-path;
-    callback request-change(bool, string, string);
+    callback request-change(Change, string, string);
     callback confirm-change();
     callback close-dialog();
+    // The texts of the dialog that depend on the change.
+    private property <string> question:
+        root.change == Change.install ? @tr("Install this kernel?")
+        : root.change == Change.remove ? @tr("Remove this kernel?")
+        : root.change == Change.set-default ? @tr("Start this kernel by default?")
+        : root.change == Change.start-once ? @tr("Start this kernel once?")
+        : @tr("Always start the newest kernel?");
+    private property <string> explanation:
+        root.change == Change.set-default ? @tr("New kernels will not start by themselves until you set another default or choose the newest one again.")
+        : root.change == Change.start-once ? @tr("It starts on the next restart only. After that the usual kernel starts again.")
+        : root.change == Change.always-newest ? @tr("What you chose to start is forgotten. The settings of the system count again, which normally start the newest kernel.")
+        : "";
+    private property <string> confirm-text:
+        root.change == Change.install ? @tr("Install")
+        : root.change == Change.remove ? @tr("Remove")
+        : root.change == Change.set-default ? @tr("Set as default")
+        : root.change == Change.start-once ? @tr("Start once")
+        : @tr("Always the newest");
+    private property <string> running-title:
+        root.change == Change.install ? @tr("Installing...")
+        : root.change == Change.remove ? @tr("Removing...")
+        : @tr("Changing the startup...");
+    private property <string> done-title:
+        root.change == Change.install ? @tr("Kernel installed")
+        : root.change == Change.remove ? @tr("Kernel removed")
+        : @tr("Startup changed");
+    private property <string> done-text:
+        root.change == Change.install && root.has-default ? @tr("Another kernel is the default one. To use the new one, set it as default or start it once from the installed kernels.")
+        : root.change == Change.install ? @tr("Restart the computer to use it. If another kernel starts, choose this one in the advanced options of the boot menu.")
+        : root.change == Change.remove ? @tr("The kernel was removed.")
+        : root.change == Change.set-default ? @tr("This kernel starts from now on, also when a newer one is installed.")
+        : root.change == Change.start-once ? @tr("Restart the computer to use it. After that the usual kernel starts again.")
+        : @tr("The settings of the system count again.");
     // Kept here, so that switching tabs does not reset them.
     private property <int> current-tab;
     // No dialog is open.
@@ -543,8 +674,13 @@ export component MainWindow inherits Window {
                 active: root.active;
                 action-text: @tr("Remove");
                 action-tip: @tr("Removes this kernel and its own packages. You can check it before.");
+                has-boot-menu: root.has-grub;
+                has-choice: root.has-choice;
                 chosen(row) => {
-                    root.request-change(false, row.package, row.version);
+                    root.request-change(Change.remove, row.package, row.version);
+                }
+                boot-chosen(row, change) => {
+                    root.request-change(change, row.package, row.version);
                 }
             }
 
@@ -576,7 +712,7 @@ export component MainWindow inherits Window {
                     action-text: @tr("Install");
                     action-tip: @tr("Installs this kernel. The ones you have stay. You can check it before.");
                     chosen(row) => {
-                        root.request-change(true, row.package, row.version);
+                        root.request-change(Change.install, row.package, row.version);
                     }
                 }
             }
@@ -588,16 +724,16 @@ export component MainWindow inherits Window {
         height: parent.height;
         title:
             root.step == Step.checking ? @tr("Checking...")
-            : root.step == Step.confirm ? (root.installing ? @tr("Install this kernel?") : @tr("Remove this kernel?"))
+            : root.step == Step.confirm ? root.question
             : root.step == Step.blocked ? @tr("This change is blocked")
-            : root.step == Step.running ? (root.installing ? @tr("Installing...") : @tr("Removing..."))
-            : root.ending == Ending.done ? (root.installing ? @tr("Kernel installed") : @tr("Kernel removed"))
+            : root.step == Step.running ? root.running-title
+            : root.ending == Ending.done ? root.done-title
             : root.ending == Ending.cancelled ? @tr("Cancelled")
             : root.ending == Ending.not-authorized ? @tr("Not allowed")
             : root.ending == Ending.busy ? @tr("Busy")
             : @tr("The change failed");
 
-        if root.step != Step.checking: VerticalLayout {
+        if root.step != Step.checking && root.change != Change.always-newest: VerticalLayout {
             spacing: 2px;
 
             Text {
@@ -627,6 +763,12 @@ export component MainWindow inherits Window {
 
         if root.step == Step.confirm && root.download-size != "": Text {
             text: @tr("{} to download, {} of disk space.", root.download-size, root.disk-size);
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+
+        if root.step == Step.confirm && root.explanation != "": Text {
+            text: root.explanation;
             wrap: word-wrap;
             color: Palette.foreground;
         }
@@ -661,7 +803,7 @@ export component MainWindow inherits Window {
 
         if root.step == Step.finished: Text {
             text:
-                root.ending == Ending.done ? (root.installing ? @tr("Restart the computer to use it. If another kernel starts, choose this one in the advanced options of the boot menu.") : @tr("The kernel was removed."))
+                root.ending == Ending.done ? root.done-text
                 : root.ending == Ending.cancelled ? @tr("The password window was closed. Nothing was changed.")
                 : root.ending == Ending.not-authorized ? @tr("You are not allowed to change the system, or the password was wrong.")
                 : root.ending == Ending.busy ? @tr("Another change is running. Try again when it ends.")
@@ -688,7 +830,7 @@ export component MainWindow inherits Window {
             }
 
             if root.step == Step.confirm: Button {
-                text: root.installing ? @tr("Install") : @tr("Remove");
+                text: root.confirm-text;
                 primary: true;
                 clicked => {
                     root.confirm-change();

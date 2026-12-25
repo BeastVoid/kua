@@ -5,7 +5,8 @@ A simple app to update or change the Linux kernel, written in Rust.
 ![KUA with the kernels that can be installed](assets/screenshot.png)
 
 > **Status: early development.** KUA lists, installs and removes kernels on Debian-based systems
-> (`apt`: Debian, Ubuntu, Linux Mint) and on Fedora (`dnf` 5). Arch support is planned for 0.4.
+> (`apt`: Debian, Ubuntu, Linux Mint) and on Fedora (`dnf` 5). On Debian-based systems it also
+> chooses which kernel starts. Arch support is planned for 0.4.
 > Keep a kernel that you know works, so you can start it from the boot menu if a new one fails.
 
 ## Supported systems
@@ -25,6 +26,12 @@ Architectures: x86_64, and x86 where the distro still ships a kernel.
 Not supported: other package managers, immutable distros, containers and WSL.
 Virtual machines work.
 
+> **Warning: boot loaders other than GRUB.** KUA installs and removes kernels, but the scripts of your
+> distro add them to the boot menu. With systemd-boot, Limine, rEFInd or another boot loader, check
+> that a new kernel is in the menu before you remove an old one, as KUA does not check it yet.
+> Choosing the [default kernel](#default-kernel) only works with GRUB on Debian-based systems. If you
+> replaced GRUB and its files are still there, KUA can show that option, but it has no effect.
+
 ## Download
 
 Get the latest version from the [GitHub Releases page](https://github.com/BeastVoid/kua/releases).
@@ -40,7 +47,8 @@ Versions below 1.0 are pre-releases.
 3. Open KUA from the applications menu.
 
 To update KUA, install the package of the new version in the same way. To remove it, run
-`sudo apt remove kua`, or `sudo apt purge kua` to also delete the log of the changes.
+`sudo apt remove kua`, or `sudo apt purge kua` to also delete the log of the changes and
+[the default kernel](#default-kernel) you chose.
 
 ### Archive
 
@@ -59,6 +67,32 @@ but cannot change them. Install it again after downloading a new version. Do not
 if you installed the package, which has its own helper.
 
 To check a download, get its `.sha256` file too and run `sha256sum -c` with the name of that file.
+
+## Default kernel
+
+GRUB normally starts the newest kernel. The `...` button of an installed kernel changes that:
+
+- **Set as default**: this kernel starts from now on, and has the "Default" badge. Kernels that are
+  installed later do not start by themselves, also when a system update brings them.
+- **Start once**: this kernel starts on the next restart only.
+- **Always the newest**: forgets both choices, and the settings of your system count again.
+
+KUA does not remove the default kernel. Choose another one first. If something else removes it,
+GRUB starts the newest one, and the badge goes away. The badge only shows what was chosen with KUA,
+and not a `GRUB_DEFAULT` that you set yourself, which counts again after "Always the newest".
+
+The choice is in `/etc/default/grub.d/zz-kua.cfg`, and stays if you remove KUA. To undo it by hand:
+
+```sh
+sudo rm /etc/default/grub.d/zz-kua.cfg
+sudo update-grub
+```
+
+To undo "Start once" by hand: `sudo grub-editenv /boot/grub/grubenv unset next_entry`.
+
+This needs a Debian-based system that starts with GRUB, and the button is hidden on others.
+"Start once" is refused if GRUB cannot write to the disk of `/boot`, as with LVM, RAID, encryption,
+Btrfs or ZFS, because the kernel would then start every time.
 
 ## Languages
 
@@ -106,7 +140,8 @@ build:
 sudo sh contrib/install-helper.sh
 ```
 
-Checking a change does not need root: `kua-helper check remove <package>`.
+Checking a change does not need root: `kua-helper check remove <package>`. The operations are
+`install`, `remove`, `set-default` and `start-once` with a package, and `always-newest`.
 To remove it again: `sudo sh contrib/install-helper.sh --uninstall`.
 
 With `apt`, installing a kernel runs `apt-get install --no-remove`, so it never removes other
@@ -161,7 +196,7 @@ CachyOS gets the same tests before 0.4 is released.
 | 0.2 | Read-only graphical interface | Done |
 | 0.3 | Install and remove kernels with `apt` | Done |
 | 0.4 | `dnf` and `pacman` support, default kernel with GRUB | Planned |
-| 0.5 | Default kernel with systemd-boot, driver checks, modules | Planned |
+| 0.5 | Default kernel with systemd-boot, Limine and rEFInd, driver checks, modules | Planned |
 | 0.6 | RC/beta kernels and alternative sources (off by default) | Planned |
 | 1.0 | AppImage release | Planned |
 | 1.1 | Custom patches (off by default) | Planned |

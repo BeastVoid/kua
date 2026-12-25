@@ -25,6 +25,8 @@ pub struct Services<'a> {
     pub executor: &'a dyn Executor,
     /// Reads the state of the system, when it is needed.
     pub facts: &'a dyn Fn() -> Result<Facts, BackendError>,
+    /// Why the boot loader cannot do what is asked, if so.
+    pub boot_refusal: &'a dyn Fn(Action, &Kernel) -> Option<Problem>,
 }
 
 fn say(out: &mut dyn Write, message: &Message) {
@@ -70,7 +72,7 @@ fn evaluate(request: &Request, services: &Services) -> Result<Evaluation, (Messa
         Ok(None) => {
             let reason = match request.action {
                 Action::Install => "that kernel is not offered by the repositories",
-                Action::Remove => "that kernel is not installed",
+                _ => "that kernel is not installed",
             };
             return Err((Message::Failed(reason.to_string()), exit::BAD_REQUEST));
         }
@@ -98,7 +100,7 @@ fn evaluate(request: &Request, services: &Services) -> Result<Evaluation, (Messa
                     refusal = Some(Problem::CannotInstall);
                 }
             }
-            Operation::Install(&found)
+            Some(Operation::Install(&found))
         }
         Action::Remove => {
             let needed_by = services
@@ -108,10 +110,16 @@ fn evaluate(request: &Request, services: &Services) -> Result<Evaluation, (Messa
             if !needed_by.is_empty() {
                 refusal = Some(Problem::NeededBy(needed_by.join(",")));
             }
-            Operation::Remove(&found)
+            Some(Operation::Remove(&found))
+        }
+        Action::SetDefault | Action::StartOnce | Action::AlwaysNewest => {
+            refusal = (services.boot_refusal)(request.action, &found);
+            None
         }
     };
-    let mut report = check(services.backend, &facts, operation);
+    let mut report = operation.map_or_else(Report::default, |operation| {
+        check(services.backend, &facts, operation)
+    });
     report.blocks.extend(refusal);
     if !upgrades.is_empty() {
         report.warnings.push(Problem::Upgrades(upgrades.join(",")));
@@ -181,7 +189,9 @@ fn find_kernel(
 ) -> Result<Option<Kernel>, BackendError> {
     let kernels = match request.action {
         Action::Install => backend.available()?,
-        Action::Remove => facts.installed.clone(),
+        // The newest comes first.
+        Action::AlwaysNewest => return Ok(facts.installed.first().cloned()),
+        _ => facts.installed.clone(),
     };
     Ok(kernels.into_iter().find(|k| k.package == request.package))
 }
@@ -284,6 +294,7 @@ mod tests {
             disk: Some(DiskSpace::single(50 << 30)),
             boot_files: Vec::new(),
             install_size: None,
+            default_release: None,
         })
     }
 
@@ -293,6 +304,12 @@ mod tests {
             action,
             package: format!("linux-image-{release}"),
         }
+    }
+
+    /// GRUB can start everything except kernels that end with `-hidden`.
+    fn boot_refusal(_: Action, kernel: &Kernel) -> Option<Problem> {
+        let hidden = kernel.package.ends_with("-hidden");
+        hidden.then_some(Problem::NotInBootMenu)
     }
 
     /// Returns the exit code and the lines that were printed.
@@ -306,6 +323,7 @@ mod tests {
             backend: &FakeBackend { plan: None },
             executor,
             facts: &facts,
+            boot_refusal: &boot_refusal,
         };
         let mut out = Vec::new();
         let code = handle(request, &services, &mut out);
@@ -324,6 +342,51 @@ mod tests {
             *recorder.done.borrow(),
             ["install linux-image-7.3.0-16-generic"]
         );
+    }
+
+    #[test]
+    fn changes_the_default_of_installed_kernels_only() {
+        let recorder = Recorder::default();
+        let installed = || facts(&[RUNNING, "7.3.0-9-generic", "7.3.0-9-hidden"]);
+        for action in [Action::SetDefault, Action::StartOnce] {
+            // The running one too, and no other check is needed.
+            for release in [RUNNING, "7.3.0-9-generic"] {
+                let request = request(Mode::Execute, action, release);
+                let (code, lines) = run(&request, &recorder, installed());
+                assert_eq!((code, lines[0].as_str()), (exit::OK, "result ok"));
+                let done = recorder.done.borrow_mut().pop();
+                assert_eq!(done, Some(format!("{action} linux-image-{release}")));
+            }
+            let refused = request(Mode::Execute, action, "7.3.0-9-hidden");
+            let (code, lines) = run(&refused, &recorder, installed());
+            assert_eq!(code, exit::REFUSED);
+            assert_eq!(lines, ["block not-in-boot-menu", "result refused"]);
+            // Offered, but not installed.
+            let offered = request(Mode::Execute, action, "7.3.0-16-generic");
+            let (code, _) = run(&offered, &recorder, installed());
+            assert_eq!(code, exit::BAD_REQUEST);
+        }
+        assert!(recorder.done.borrow().is_empty());
+
+        let newest = Request {
+            package: String::new(),
+            ..request(Mode::Execute, Action::AlwaysNewest, "")
+        };
+        assert_eq!(run(&newest, &recorder, installed()).0, exit::OK);
+        let done = recorder.done.borrow_mut().pop();
+        assert_eq!(done, Some(format!("always-newest linux-image-{RUNNING}")));
+    }
+
+    #[test]
+    fn refuses_to_remove_the_default_kernel() {
+        let recorder = Recorder::default();
+        let mut facts = facts(&[RUNNING, "7.3.0-9-generic", "7.3.0-8-generic"]).unwrap();
+        facts.default_release = Some("7.3.0-9-generic".to_string());
+        let request = request(Mode::Execute, Action::Remove, "7.3.0-9-generic");
+        let (code, lines) = run(&request, &recorder, Ok(facts));
+        assert_eq!(code, exit::REFUSED);
+        assert_eq!(lines, ["block default-kernel", "result refused"]);
+        assert!(recorder.done.borrow().is_empty());
     }
 
     #[test]
@@ -423,6 +486,7 @@ mod tests {
             backend: &backend,
             executor,
             facts: &read,
+            boot_refusal: &boot_refusal,
         };
         let mut out = Vec::new();
         let code = handle(request, &services, &mut out);

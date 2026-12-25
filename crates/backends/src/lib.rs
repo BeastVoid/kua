@@ -9,6 +9,7 @@ mod dnf;
 mod dnf_change;
 mod dnf_plan;
 mod facts;
+mod grub;
 mod helper_client;
 
 pub use apt::AptBackend;
@@ -17,6 +18,7 @@ pub use command::{CommandOutput, CommandRunner, SystemRunner};
 pub use dnf::DnfBackend;
 pub use dnf_change::DnfChanger;
 pub use facts::{gather_facts, is_root};
+pub use grub::Grub;
 pub use helper_client::{HelperClient, Outcome};
 
 use kua_core::{Backend, Family};

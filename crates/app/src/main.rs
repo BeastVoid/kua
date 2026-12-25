@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
-use kua_backends::{backend_for, is_root, HelperClient, Outcome};
+use kua_backends::{backend_for, is_root, Grub, HelperClient, Outcome};
 use kua_core::protocol::{Action, Message};
 use kua_core::{Problem, System, Unsupported};
 use slint::{ModelRc, VecModel};
@@ -71,10 +71,12 @@ fn reason(unsupported: Option<Unsupported>) -> UnsupportedReason {
     }
 }
 
-fn model(rows: Vec<Row>) -> ModelRc<KernelRow> {
+/// `default` is the package of the kernel that starts by default, if the user chose one.
+fn model(rows: Vec<Row>, default: Option<&str>) -> ModelRc<KernelRow> {
     let rows: Vec<KernelRow> = rows
         .into_iter()
         .map(|row| KernelRow {
+            is_default: default == Some(row.package.as_str()),
             version: row.version.into(),
             package: row.package.into(),
             running: row.running,
@@ -100,12 +102,20 @@ fn load_kernels(window: &MainWindow, system: &System) {
     let release = system.kernel.clone();
     std::thread::spawn(move || {
         let result = Catalog::load(&*backend, &release);
+        let grub = Grub::default();
+        let has_grub = grub.is_used();
+        let has_choice = has_grub && grub.has_choice();
         // Fails only if the window is already closed.
         let _ = window.upgrade_in_event_loop(move |window| match result {
             Ok(catalog) => {
-                window.set_installed(model(catalog.installed));
-                window.set_available(model(catalog.available));
-                window.set_all_available(model(catalog.all_available));
+                let packages = catalog.installed.iter().map(|row| row.package.clone());
+                let default = packages.into_iter().find(|name| grub.is_default(name));
+                window.set_has_grub(has_grub);
+                window.set_has_choice(has_choice);
+                window.set_has_default(default.is_some());
+                window.set_installed(model(catalog.installed, default.as_deref()));
+                window.set_available(model(catalog.available, None));
+                window.set_all_available(model(catalog.all_available, None));
                 window.set_list_state(ListState::Ready);
             }
             Err(error) => {
@@ -137,6 +147,10 @@ fn notice(problem: &Problem) -> Notice {
         Problem::OtherFlavour => ProblemKind::OtherFlavour,
         Problem::Upgrades(_) => ProblemKind::Upgrades,
         Problem::SpaceUnknown => ProblemKind::SpaceUnknown,
+        Problem::DefaultKernel => ProblemKind::DefaultKernel,
+        Problem::OtherDefault => ProblemKind::OtherDefault,
+        Problem::NotInBootMenu => ProblemKind::NotInBootMenu,
+        Problem::OnceWouldStay => ProblemKind::OnceWouldStay,
     };
     let (place, free, needed) = match problem {
         Problem::LowSpace {
@@ -218,7 +232,6 @@ fn finish(window: &MainWindow, outcome: Outcome, mut output: Vec<String>) {
 
 /// Asks the helper what the checks say, which needs no password.
 fn start_check(window: &MainWindow, pending: Pending, version: String) {
-    window.set_installing(pending.action == Action::Install);
     window.set_target_version(version.into());
     window.set_target_package(pending.package.clone().into());
     show_review(window, &Review::default());
@@ -314,7 +327,7 @@ fn main() -> Result<(), slint::PlatformError> {
     window.on_request_change({
         let pending = pending.clone();
         let window = window.as_weak();
-        move |install, package, version| {
+        move |change, package, version| {
             let Some(window) = window.upgrade() else {
                 return;
             };
@@ -323,13 +336,16 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             }
             let request = Pending {
-                action: if install {
-                    Action::Install
-                } else {
-                    Action::Remove
+                action: match change {
+                    Change::Install => Action::Install,
+                    Change::Remove => Action::Remove,
+                    Change::SetDefault => Action::SetDefault,
+                    Change::StartOnce => Action::StartOnce,
+                    Change::AlwaysNewest => Action::AlwaysNewest,
                 },
                 package: package.to_string(),
             };
+            window.set_change(change);
             *pending.borrow_mut() = Some(request.clone());
             start_check(&window, request, version.to_string());
         }

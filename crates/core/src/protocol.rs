@@ -29,6 +29,18 @@ pub mod exit {
 pub enum Action {
     Install,
     Remove,
+    /// The kernel starts by default from now on, with GRUB.
+    SetDefault,
+    /// The kernel starts on the next restart only.
+    StartOnce,
+    /// Back to the normal behaviour: no kernel is chosen. Takes no package.
+    AlwaysNewest,
+}
+
+impl Action {
+    pub fn takes_package(self) -> bool {
+        self != Self::AlwaysNewest
+    }
 }
 
 impl fmt::Display for Action {
@@ -36,6 +48,9 @@ impl fmt::Display for Action {
         f.write_str(match self {
             Self::Install => "install",
             Self::Remove => "remove",
+            Self::SetDefault => "set-default",
+            Self::StartOnce => "start-once",
+            Self::AlwaysNewest => "always-newest",
         })
     }
 }
@@ -47,6 +62,9 @@ impl FromStr for Action {
         match text {
             "install" => Ok(Self::Install),
             "remove" => Ok(Self::Remove),
+            "set-default" => Ok(Self::SetDefault),
+            "start-once" => Ok(Self::StartOnce),
+            "always-newest" => Ok(Self::AlwaysNewest),
             _ => Err(()),
         }
     }
@@ -166,6 +184,10 @@ fn code(problem: &Problem) -> String {
         Problem::OtherFlavour => "other-flavour".to_string(),
         Problem::Upgrades(packages) => format!("upgrades {packages}"),
         Problem::SpaceUnknown => "space-unknown".to_string(),
+        Problem::DefaultKernel => "default-kernel".to_string(),
+        Problem::OtherDefault => "other-default".to_string(),
+        Problem::NotInBootMenu => "not-in-boot-menu".to_string(),
+        Problem::OnceWouldStay => "once-would-stay".to_string(),
     }
 }
 
@@ -197,6 +219,10 @@ fn from_code(text: &str) -> Option<Problem> {
         "other-flavour" => Problem::OtherFlavour,
         "upgrades" => Problem::Upgrades(words.next()?.to_string()),
         "space-unknown" => Problem::SpaceUnknown,
+        "default-kernel" => Problem::DefaultKernel,
+        "other-default" => Problem::OtherDefault,
+        "not-in-boot-menu" => Problem::NotInBootMenu,
+        "once-would-stay" => Problem::OnceWouldStay,
         _ => return None,
     };
     // Nothing may follow the code.
@@ -220,6 +246,10 @@ mod tests {
                 "linux-image-generic,linux-generic".to_string(),
             )),
             Message::Block(Problem::CannotInstall),
+            Message::Block(Problem::DefaultKernel),
+            Message::Block(Problem::NotInBootMenu),
+            Message::Block(Problem::OnceWouldStay),
+            Message::Warn(Problem::OtherDefault),
             Message::Warn(Problem::NoFallback),
             Message::Warn(Problem::Upgrades("linux-base,linux-perf".to_string())),
             Message::Size {
@@ -313,8 +343,15 @@ mod tests {
     #[test]
     fn parses_actions() {
         assert_eq!("install".parse(), Ok(Action::Install));
-        assert_eq!("remove".parse(), Ok(Action::Remove));
         assert_eq!("purge".parse::<Action>(), Err(()));
-        assert_eq!(Action::Remove.to_string(), "remove");
+        for action in [
+            Action::Install,
+            Action::Remove,
+            Action::SetDefault,
+            Action::StartOnce,
+            Action::AlwaysNewest,
+        ] {
+            assert_eq!(action.to_string().parse(), Ok(action));
+        }
     }
 }
