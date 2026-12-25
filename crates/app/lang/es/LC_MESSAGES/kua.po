@@ -92,6 +92,24 @@ msgstr "No hay kernels nuevos disponibles."
 msgid "RC"
 msgstr "RC"
 
+msgid "A test version, before the final one."
+msgstr "Una versión de prueba, anterior a la final."
+
+msgid "The kernel in use now. It cannot be removed."
+msgstr "El kernel en uso ahora. No se puede eliminar."
+
+msgid "Older than the kernel in use."
+msgstr "Anterior al kernel en uso."
+
+msgid "Removes this kernel and its own packages. You can check it before."
+msgstr "Elimina este kernel y sus propios paquetes. Podrás revisarlo antes."
+
+msgid "Installs this kernel. The ones you have stay. You can check it before."
+msgstr "Instala este kernel. Los que ya tienes se quedan. Podrás revisarlo antes."
+
+msgid "Also shows kernels made for other uses, such as cloud servers."
+msgstr "Muestra también kernels hechos para otros usos, como servidores en la nube."
+
 msgid "Running"
 msgstr "En uso"
 
@@ -217,6 +235,12 @@ msgstr "Siempre el más nuevo"
 
 msgid "Startup options of {}"
 msgstr "Opciones de arranque de {}"
+
+msgid "This kernel starts by default."
+msgstr "Este kernel arranca por defecto."
+
+msgid "Choose which kernel starts."
+msgstr "Elegir qué kernel arranca."
 
 msgid "Default"
 msgstr "Por defecto"

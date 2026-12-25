@@ -71,8 +71,26 @@ component InfoRow inherits HorizontalLayout {
     }
 }
 
+// What a `Tooltip` shows, inside its frame. Its own text would be one long line.
+component Tip inherits Rectangle {
+    in property <string> text;
+
+    preferred-width: min(label.preferred-width + 20px, 260px);
+
+    VerticalLayout {
+        padding: 8px;
+
+        label := Text {
+            text: root.text;
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+    }
+}
+
 component Badge inherits Rectangle {
     in property <string> text;
+    in property <string> tip;
 
     border-width: 1px;
     border-color: Palette.accent-background;
@@ -88,6 +106,28 @@ component Badge inherits Rectangle {
             color: Palette.foreground;
             vertical-alignment: center;
         }
+    }
+
+    Tooltip {
+        Tip {
+            text: root.tip;
+        }
+    }
+}
+
+// One line of a list. The even ones are a bit darker, or lighter in a dark theme.
+component ListRow inherits Rectangle {
+    // From zero.
+    in property <int> index;
+
+    background: mod(root.index, 2) == 1 ? Palette.foreground.with-alpha(0.05) : transparent;
+    border-radius: 4px;
+
+    HorizontalLayout {
+        padding: 6px;
+        spacing: 8px;
+
+        @children
     }
 }
 
@@ -132,6 +172,12 @@ component BootMenu inherits HorizontalLayout {
             clicked => {
                 menu.show({ x: 0, y: self.height });
             }
+
+            Tooltip {
+                Tip {
+                    text: @tr("Choose which kernel starts.");
+                }
+            }
         }
     }
 }
@@ -140,6 +186,7 @@ component KernelList inherits ListView {
     in property <[KernelRow]> rows;
     // What the button of each row does. The running kernel has none.
     in property <string> action-text;
+    in property <string> action-tip;
     in property <bool> active;
     // The menu with what to start is shown, and has something to undo.
     in property <bool> has-boot-menu;
@@ -147,14 +194,13 @@ component KernelList inherits ListView {
     callback chosen(KernelRow);
     callback boot-chosen(KernelRow, Change);
 
-    for row in root.rows: HorizontalLayout {
+    for row[index] in root.rows: ListRow {
+        index: index;
         accessible-role: list-item;
         accessible-label: row.version + ", " + row.package
             + (row.running ? ", " + @tr("Running") : "")
             + (row.older ? ", " + @tr("Older") : "")
             + (row.is-default ? ", " + @tr("Default") : "");
-        padding: 6px;
-        spacing: 8px;
 
         VerticalLayout {
             horizontal-stretch: 1;
@@ -167,7 +213,7 @@ component KernelList inherits ListView {
             Text {
                 text: row.package;
                 font-size: 11px;
-                opacity: 60%;
+                opacity: 65%;
                 overflow: elide;
             }
         }
@@ -180,15 +226,19 @@ component KernelList inherits ListView {
 
                 if row.release-candidate: Badge {
                     text: @tr("RC");
+                    tip: @tr("A test version, before the final one.");
                 }
                 if row.running: Badge {
                     text: @tr("Running");
+                    tip: @tr("The kernel in use now. It cannot be removed.");
                 }
                 if row.older: Badge {
                     text: @tr("Older");
+                    tip: @tr("Older than the kernel in use.");
                 }
                 if row.is-default: Badge {
                     text: @tr("Default");
+                    tip: @tr("This kernel starts by default.");
                 }
             }
         }
@@ -202,6 +252,12 @@ component KernelList inherits ListView {
                 accessible-label: root.action-text + " " + row.version;
                 clicked => {
                     root.chosen(row);
+                }
+
+                Tooltip {
+                    Tip {
+                        text: root.action-tip;
+                    }
                 }
             }
         }
@@ -617,6 +673,7 @@ export component MainWindow inherits Window {
                 rows: root.installed;
                 active: root.active;
                 action-text: @tr("Remove");
+                action-tip: @tr("Removes this kernel and its own packages. You can check it before.");
                 has-boot-menu: root.has-grub;
                 has-choice: root.has-choice;
                 chosen(row) => {
@@ -634,6 +691,12 @@ export component MainWindow inherits Window {
                     text: @tr("Show all flavours");
                     checked <=> root.show-all;
                     enabled: root.active;
+
+                    Tooltip {
+                        Tip {
+                            text: @tr("Also shows kernels made for other uses, such as cloud servers.");
+                        }
+                    }
                 }
 
                 property <[KernelRow]> rows: root.show-all ? root.all-available : root.available;
@@ -647,6 +710,7 @@ export component MainWindow inherits Window {
                     rows: parent.rows;
                     active: root.active;
                     action-text: @tr("Install");
+                    action-tip: @tr("Installs this kernel. The ones you have stay. You can check it before.");
                     chosen(row) => {
                         root.request-change(Change.install, row.package, row.version);
                     }

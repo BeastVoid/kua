@@ -6,9 +6,9 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
-use kua_backends::{is_root, AptBackend, Grub, HelperClient, Outcome};
+use kua_backends::{backend_for, is_root, Grub, HelperClient, Outcome};
 use kua_core::protocol::{Action, Message};
-use kua_core::{Family, Problem, System, Unsupported};
+use kua_core::{Problem, System, Unsupported};
 use slint::{ModelRc, VecModel};
 
 use crate::catalog::{Catalog, Row};
@@ -89,21 +89,19 @@ fn model(rows: Vec<Row>, default: Option<&str>) -> ModelRc<KernelRow> {
 
 /// Fills the lists in the background, as the package manager can be slow.
 fn load_kernels(window: &MainWindow, system: &System) {
-    match system.support {
-        Ok(Family::Apt) => {}
-        Ok(_) => {
-            window.set_list_state(ListState::Unavailable);
-            return;
-        }
-        Err(_) => return,
-    }
+    let Ok(family) = system.support else {
+        return;
+    };
+    let Some(backend) = backend_for(family) else {
+        window.set_list_state(ListState::Unavailable);
+        return;
+    };
     window.set_list_state(ListState::Loading);
 
     let window = window.as_weak();
     let release = system.kernel.clone();
     std::thread::spawn(move || {
-        let backend: AptBackend = AptBackend::default();
-        let result = Catalog::load(&backend, &release);
+        let result = Catalog::load(&*backend, &release);
         let grub = Grub::default();
         let has_grub = grub.is_used();
         let has_choice = has_grub && grub.has_choice();
@@ -383,7 +381,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
 #[cfg(test)]
 mod tests {
-    use kua_core::OsRelease;
+    use kua_core::{Family, OsRelease};
 
     use super::*;
 

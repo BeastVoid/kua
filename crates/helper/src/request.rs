@@ -84,14 +84,20 @@ impl Request {
     }
 }
 
-/// Kernel image packages of `apt`, such as `linux-image-7.3.0-15-generic`.
+/// Kernel image packages: `linux-image-7.3.0-15-generic` with `apt`, and
+/// `kernel-core-7.3.11-300.fc45.x86_64` with `dnf`, which has many versions of one name.
 ///
 /// Only a first filter: the package must also be an installed or an offered kernel.
 fn is_kernel_package(name: &str) -> bool {
-    let Some(release) = name.strip_prefix("linux-image-") else {
+    let prefixes = [
+        "linux-image-unsigned-",
+        "linux-image-",
+        "kernel-core-",
+        "kernel-debug-core-",
+    ];
+    let Some(release) = prefixes.iter().find_map(|prefix| name.strip_prefix(prefix)) else {
         return false;
     };
-    let release = release.strip_prefix("unsigned-").unwrap_or(release);
     name.len() <= 120
         && release.starts_with(|c: char| c.is_ascii_digit())
         && release
@@ -143,6 +149,8 @@ mod tests {
             "linux-image-7.3.0-1005-azure-fde",
             "linux-image-6.19.0-061900rc1-generic",
             "linux-image-unsigned-7.3.0-9-generic",
+            "kernel-core-7.3.11-300.fc45.x86_64",
+            "kernel-debug-core-7.3.11-300.fc45.x86_64",
         ] {
             assert!(parse(&["remove", name]).is_ok(), "{name}");
         }
@@ -201,6 +209,13 @@ mod tests {
             "--purge",
             "-linux-image-7.3.0-9",
             "linux-image-7.3.0-9*",
+            "kernel-core",
+            "kernel-core-",
+            "kernel-7.3.11-300.fc45.x86_64",
+            "kernel-modules-core-7.3.11-300.fc45.x86_64",
+            "kernel-core-0:7.3.11-300.fc45.x86_64",
+            "kernel-core-7.3.11-*",
+            "kernel-core-7.3.11 --allowerasing",
         ] {
             assert!(parse(&["install", name]).is_err(), "{name:?}");
         }

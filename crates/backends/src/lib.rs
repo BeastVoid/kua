@@ -5,6 +5,9 @@ mod apt_change;
 mod apt_plan;
 mod command;
 mod disk;
+mod dnf;
+mod dnf_change;
+mod dnf_plan;
 mod facts;
 mod grub;
 mod helper_client;
@@ -12,6 +15,19 @@ mod helper_client;
 pub use apt::AptBackend;
 pub use apt_change::AptChanger;
 pub use command::{CommandOutput, CommandRunner, SystemRunner};
+pub use dnf::DnfBackend;
+pub use dnf_change::DnfChanger;
 pub use facts::{gather_facts, is_root};
 pub use grub::Grub;
 pub use helper_client::{HelperClient, Outcome};
+
+use kua_core::{Backend, Family};
+
+/// The backend of a package manager. `None` if KUA cannot use it, or its version, yet.
+pub fn backend_for(family: Family) -> Option<Box<dyn Backend + Send + Sync>> {
+    match family {
+        Family::Apt => Some(Box::new(AptBackend::<SystemRunner>::default())),
+        Family::Dnf if dnf::is_dnf5() => Some(Box::new(DnfBackend::default())),
+        Family::Dnf | Family::Pacman => None,
+    }
+}
