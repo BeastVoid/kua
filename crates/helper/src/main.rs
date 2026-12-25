@@ -16,7 +16,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use kua_backends::{gather_facts, is_root, AptBackend, AptChanger, SystemRunner};
+use kua_backends::{backend_for, gather_facts, is_root, AptChanger, DnfChanger, SystemRunner};
 use kua_core::protocol::{exit, Action, Message};
 use kua_core::{Family, Kernel, Unsupported};
 
@@ -27,12 +27,26 @@ use crate::service::{handle, Executor, Logged, Services};
 const LOG_FILE: &str = "/var/log/kua/helper.log";
 const LOCK_FILE: &str = "/run/kua-helper.lock";
 
-/// An installation downloads and builds an initramfs, and can wait for another `apt`.
-/// Stopping `apt-get` in the middle can leave a package half installed, so this is only
+/// An installation downloads and builds an initramfs, and can wait for another `apt` or
+/// `dnf`. Stopping it in the middle can leave a package half installed, so this is only
 /// a limit for a command that is stuck.
 const CHANGE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 impl Executor for AptChanger {
+    fn run(
+        &self,
+        action: Action,
+        kernel: &Kernel,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<(), String> {
+        match action {
+            Action::Install => self.install(kernel, progress),
+            Action::Remove => self.remove(kernel, progress),
+        }
+    }
+}
+
+impl Executor for DnfChanger {
     fn run(
         &self,
         action: Action,
@@ -85,9 +99,8 @@ fn fail(code: i32, reason: &str) -> i32 {
 
 fn run(request: &Request, invoker: Option<u32>) -> i32 {
     let system = kua_core::detect(Path::new("/"));
-    match system.support {
-        Ok(Family::Apt) => {}
-        Ok(_) => return fail(exit::UNSUPPORTED, "only apt is supported by this version"),
+    let family = match system.support {
+        Ok(family) => family,
         Err(Unsupported::Container) | Err(Unsupported::Wsl) => {
             return fail(
                 exit::UNSUPPORTED,
@@ -95,7 +108,21 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
             )
         }
         Err(reason) => return fail(exit::UNSUPPORTED, &reason.to_string()),
-    }
+    };
+    let runner = SystemRunner::default();
+    let changes = runner.with_timeout(CHANGE_TIMEOUT);
+    let boot_dir = Path::new("/boot");
+    let changer: Option<Box<dyn Executor>> = match family {
+        Family::Apt => Some(Box::new(AptChanger::new(changes, &system.kernel))),
+        Family::Dnf => Some(Box::new(DnfChanger::new(changes, &system.kernel, boot_dir))),
+        Family::Pacman => None,
+    };
+    let (Some(backend), Some(changer)) = (backend_for(family), changer) else {
+        return fail(
+            exit::UNSUPPORTED,
+            "only apt and dnf5 are supported by this version",
+        );
+    };
 
     // Only one change at a time, whoever asks.
     let _lock = if request.mode == Mode::Execute {
@@ -108,19 +135,16 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
         None
     };
 
-    let backend: AptBackend = AptBackend::default();
-    let runner = SystemRunner::default();
-    let facts = || gather_facts(&backend, &runner, Path::new("/boot"), &system.kernel);
+    let facts = || gather_facts(&*backend, &runner, boot_dir, &system.kernel);
     let journal = Journal::new(Path::new(LOG_FILE), invoker);
     let record = |text: &str| journal.record(now(), text);
     // A change is only made after its first log line is written.
-    let apt = AptChanger::new(runner.with_timeout(CHANGE_TIMEOUT), &system.kernel);
     let executor = Logged {
-        inner: &apt,
+        inner: &*changer,
         record: &record,
     };
     let services = Services {
-        backend: &backend,
+        backend: &*backend,
         executor: &executor,
         facts: &facts,
     };

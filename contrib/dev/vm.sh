@@ -14,8 +14,9 @@
 #   vm.sh shot <file.png>     save a picture of the screen on this computer
 #   vm.sh clean               stop the app and remove the helper, its log and the lock
 #
-# `change` and what follows need the build of `check`, and `apt`. The window needs xvfb,
-# xdotool, imagemagick and policykit-1-gnome or mate-polkit in the machine.
+# `change` and what follows need the build of `check`. `change` and `reboot` work with `apt` and
+# `dnf5`. The window needs `apt`, and xvfb, xdotool, imagemagick and policykit-1-gnome or
+# mate-polkit in the machine.
 #
 # `change`, `reboot`, `start`, `password` and `clean` ask for the password of the user, or read it
 # from the standard input. It is never stored, and never an argument.
@@ -99,12 +100,24 @@ become_root() {
     printf '%s\n' "$password" | sudo -S -p '' -v || fail "sudo did not accept the password"
 }
 
+uses_dnf() {
+    [ -x /usr/bin/dnf5 ]
+}
+
 installed() {
-    dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' | sed -n 's/^ii  *//p' | sort
+    if uses_dnf; then
+        rpm -qa | sort
+    else
+        dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' | sed -n 's/^ii  *//p' | sort
+    fi
 }
 
 # Not `installed | grep -q`: grep ends early, and `pipefail` makes that a failure.
 is_installed() {
+    if uses_dnf; then
+        rpm -q "$1" >/dev/null
+        return
+    fi
     [ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null)" = installed ]
 }
 
@@ -128,7 +141,13 @@ check() {
 }
 
 change() {
-    local kernel=$1 release=${1#linux-image-} number before left
+    local kernel=$1 release=${1#linux-image-} number before left initramfs
+    initramfs=initrd.img-$release
+    if uses_dnf; then
+        release=${1#kernel-core-}
+        [ "$release" != "$1" ] || release=${1#kernel-debug-core-}+debug
+        initramfs=initramfs-$release.img
+    fi
     number=$(sed -E 's/^([0-9.]+-[0-9]+).*/\1/' <<<"$release")
     before=$(installed)
     ! is_installed "$kernel" || fail "$kernel is installed already"
@@ -138,13 +157,22 @@ change() {
     mkdir -p "$RUN"
     sudo -n "$BIN/kua-helper" install "$kernel" >"$RUN/install.log" || fail "the installation: $(tail -5 "$RUN/install.log")"
     is_installed "$kernel" || fail "$kernel is not installed"
-    [ -e "/boot/vmlinuz-$release" ] && [ -e "/boot/initrd.img-$release" ] || fail "files are missing in /boot"
+    [ -e "/boot/vmlinuz-$release" ] && [ -e "/boot/$initramfs" ] || fail "files are missing in /boot"
     echo "installed:" && comm -13 <(echo "$before") <(installed)
+    # With `dnf`, no old kernel may go. With `apt` this is always empty.
+    left=$(comm -23 <(echo "$before") <(installed) | grep '^kernel-.*core-[0-9]' || true)
+    [ -z "$left" ] || fail "the installation removed" $left
 
     sudo -n "$BIN/kua-helper" remove "$kernel" >"$RUN/remove.log" || fail "the removal: $(tail -5 "$RUN/remove.log")"
     ! is_installed "$kernel" || fail "$kernel is still installed"
-    ! compgen -G "/boot/*-$release" >/dev/null || fail "files are left in /boot"
+    ! compgen -G "/boot/*-$release" >/dev/null && [ ! -e "/boot/$initramfs" ] || fail "files are left in /boot"
     left=$(comm -13 <(echo "$before") <(installed) | grep -F -- "$number" || true)
+    if uses_dnf; then
+        [ -z "$left" ] || fail "these packages are left:" $left
+        dnf5 check || fail "dnf5 check reports a problem"
+        echo "change ok"
+        return
+    fi
     if [ -n "$left" ]; then
         echo "removed, and these shared packages were left, which are removed now:" $left
         # shellcheck disable=SC2086
@@ -162,7 +190,12 @@ menu_id() {
 restart() {
     local menu entry
     become_root
-    if [ $# -gt 0 ]; then
+    if [ $# -gt 0 ] && uses_dnf; then
+        # Each kernel has a file in /boot/loader/entries, named after the machine and its release.
+        entry=$(cat /etc/machine-id)-$1
+        sudo -n test -e "/boot/loader/entries/$entry.conf" || fail "$1 is not in the menu of GRUB"
+        sudo -n grub2-reboot "$entry"
+    elif [ $# -gt 0 ]; then
         mkdir -p "$RUN"
         sudo -n cat /boot/grub/grub.cfg >"$RUN/grub.cfg"
         menu=$(menu_id gnulinux-advanced-)
