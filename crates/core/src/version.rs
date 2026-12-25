@@ -5,7 +5,7 @@ use std::fmt;
 
 /// Development stage. Release candidates sort before the final release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Stage {
+enum Stage {
     Rc(u64),
     Final,
 }
@@ -49,10 +49,6 @@ impl KernelVersion {
             stage,
             revision: numbers(&rest),
         })
-    }
-
-    pub fn stage(&self) -> Stage {
-        self.stage
     }
 
     pub fn is_release_candidate(&self) -> bool {
@@ -158,12 +154,12 @@ mod tests {
 
     #[test]
     fn detects_release_candidates() {
-        assert_eq!(version("7.4~rc3").stage(), Stage::Rc(3));
-        assert_eq!(version("6.19rc5-1").stage(), Stage::Rc(5));
-        assert_eq!(version("6.19.0-061900rc1-generic").stage(), Stage::Rc(1));
-        assert_eq!(version("6.12.0-0.rc1.20.fc42").stage(), Stage::Rc(1));
-        assert_eq!(version("7.4.0-rc2").stage(), Stage::Rc(2));
-        assert_eq!(version("7.4.0-1_rc4").stage(), Stage::Rc(4));
+        assert_eq!(version("7.4~rc3").stage, Stage::Rc(3));
+        assert_eq!(version("6.19rc5-1").stage, Stage::Rc(5));
+        assert_eq!(version("6.19.0-061900rc1-generic").stage, Stage::Rc(1));
+        assert_eq!(version("6.12.0-0.rc1.20.fc42").stage, Stage::Rc(1));
+        assert_eq!(version("7.4.0-rc2").stage, Stage::Rc(2));
+        assert_eq!(version("7.4.0-1_rc4").stage, Stage::Rc(4));
         assert!(!version("6.12.1-arch1-1").is_release_candidate());
     }
 
@@ -184,7 +180,7 @@ mod tests {
     #[test]
     fn skips_a_false_marker_and_finds_the_real_one() {
         let version = version("7.4.0-1-src2-rc3");
-        assert_eq!(version.stage(), Stage::Rc(3));
+        assert_eq!(version.stage, Stage::Rc(3));
     }
 
     #[test]

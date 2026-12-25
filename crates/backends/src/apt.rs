@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use kua_core::{Backend, BackendError, Family, InstallSize, Kernel, KernelVersion};
+use kua_core::{Backend, BackendError, InstallSize, Kernel, KernelVersion};
 
 use crate::apt_plan::{sum_sizes, Plan};
 use crate::{CommandOutput, CommandRunner, SystemRunner};
@@ -26,10 +26,6 @@ impl<R: CommandRunner> AptBackend<R> {
 }
 
 impl<R: CommandRunner> Backend for AptBackend<R> {
-    fn family(&self) -> Family {
-        Family::Apt
-    }
-
     fn installed(&self) -> Result<Vec<Kernel>, BackendError> {
         let format = "-f=${Package}\t${db:Status-Status}\n";
         let output = self

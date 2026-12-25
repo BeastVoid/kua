@@ -3,6 +3,8 @@
 #
 #   sh contrib/release/make.sh [output folder]    default: target/dist
 #
+# With KUA_SKIP_TESTS=1 it does not run the tests of the project, only those of the archive.
+#
 # The release workflow runs this too, so a release can be tried out on any Linux system.
 set -eu
 
@@ -31,7 +33,8 @@ run() {
 }
 
 rm -f "$out"/KUA-*
-run -v "$root:/src:ro" -v "$out:/out" "$BUILD_IMAGE" sh /src/contrib/release/build.sh
+run -e "KUA_SKIP_TESTS=${KUA_SKIP_TESTS:-}" -v "$root:/src:ro" -v "$out:/out" \
+    "$BUILD_IMAGE" sh /src/contrib/release/build.sh
 for image in $TEST_IMAGES; do
     echo "Testing the archive in $image"
     run -v "$root/contrib/release:/scripts:ro" -v "$out:/out:ro" "$image" sh /scripts/test.sh

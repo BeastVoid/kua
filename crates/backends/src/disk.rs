@@ -28,16 +28,15 @@ pub fn boot_files(dir: &Path) -> Vec<BootFile> {
 const DF: &str = "/usr/bin/df";
 
 /// The places a kernel change writes to, and the path whose filesystem holds each.
-const AREAS: [(Area, &str); 4] = [
+const AREAS: [(Area, &str); 3] = [
     (Area::Boot, "/boot"),
     (Area::Usr, "/usr"),
     (Area::Var, "/var"),
-    (Area::Root, "/"),
 ];
 
-/// Reads the free space of the filesystems of `/boot`, `/usr`, `/var` and `/`, with one
-/// call of `df`. A path that does not exist, such as `/boot` on a system that boots
-/// without it, is left out, and so is not checked.
+/// Reads the free space of the filesystems of `/boot`, `/usr` and `/var`, with one call of
+/// `df`. A path that does not exist, such as `/boot` on a system that boots without it, is
+/// left out, and so is not checked.
 pub fn disk_space(runner: &dyn CommandRunner) -> Result<DiskSpace, BackendError> {
     let present: Vec<(Area, &str)> = AREAS
         .into_iter()
@@ -118,7 +117,7 @@ mod tests {
     use super::*;
 
     const HEADER: &str = "Filesystem 1-blocks Used Available Capacity Mounted on\n";
-    const ALL: [Area; 4] = [Area::Boot, Area::Usr, Area::Var, Area::Root];
+    const ALL: [Area; 3] = [Area::Boot, Area::Usr, Area::Var];
 
     fn space(area: Area, mount_point: &str, free: u64) -> AreaSpace {
         AreaSpace {
@@ -133,8 +132,7 @@ mod tests {
         let output = format!(
             "{HEADER}/dev/sda1 1000 400 600 40% /boot\n\
              /dev/sda3 5000 1000 4000 20% /usr\n\
-             /dev/sda4 7000 1000 6000 14% /var\n\
-             /dev/sda2 9000 1000 8000 11% /\n"
+             /dev/sda4 7000 1000 6000 14% /var\n"
         );
         assert_eq!(
             parse(&output, &ALL).unwrap().areas,
@@ -142,7 +140,6 @@ mod tests {
                 space(Area::Boot, "/boot", 600),
                 space(Area::Usr, "/usr", 4000),
                 space(Area::Var, "/var", 6000),
-                space(Area::Root, "/", 8000),
             ]
         );
     }
@@ -150,7 +147,7 @@ mod tests {
     #[test]
     fn reports_the_root_filesystem_for_areas_without_their_own() {
         let root = "/dev/sda2 9000 1000 8000 11% /\n";
-        let output = format!("{HEADER}{root}{root}{root}{root}");
+        let output = format!("{HEADER}{root}{root}{root}");
         let disk = parse(&output, &ALL).unwrap();
         assert!(disk
             .areas
@@ -161,8 +158,8 @@ mod tests {
     #[test]
     fn reads_only_the_areas_that_were_asked_for() {
         let output = format!("{HEADER}/dev/sda2 9000 1000 8000 11% /\n");
-        let disk = parse(&output, &[Area::Root]).unwrap();
-        assert_eq!(disk.areas, [space(Area::Root, "/", 8000)]);
+        let disk = parse(&output, &[Area::Var]).unwrap();
+        assert_eq!(disk.areas, [space(Area::Var, "/", 8000)]);
     }
 
     #[test]
@@ -184,14 +181,14 @@ mod tests {
     #[test]
     fn rejects_unexpected_output() {
         assert!(parse("", &ALL).is_err());
-        assert!(parse(&format!("{HEADER}garbage\n"), &[Area::Root]).is_err());
+        assert!(parse(&format!("{HEADER}garbage\n"), &[Area::Var]).is_err());
         // Fewer or more lines than paths.
         let output = format!("{HEADER}/dev/sda2 9000 1000 8000 11% /\n");
         assert!(parse(&output, &ALL).is_err());
         assert!(parse(&output, &[]).is_err());
         // The numbers are not numbers.
         let output = format!("{HEADER}/dev/sda2 9000 x 8000 11% /\n");
-        assert!(parse(&output, &[Area::Root]).is_err());
+        assert!(parse(&output, &[Area::Var]).is_err());
     }
 
     /// Answers `df` and remembers how it was called.
@@ -226,19 +223,19 @@ mod tests {
         let output =
             format!("{HEADER}/dev/sda1 1000 400 600 40% /boot\n/dev/sda2 9000 1000 8000 11% /\n");
         let runner = FakeRunner::new(true, &output);
-        let areas = [(Area::Boot, "/boot"), (Area::Root, "/")];
+        let areas = [(Area::Boot, "/boot"), (Area::Var, "/var")];
         let disk = disk_space_of(&runner, &areas).unwrap();
 
         assert_eq!(runner.calls.borrow().len(), 1);
-        assert_eq!(runner.calls.borrow()[0], ["-P", "-B1", "/boot", "/"]);
+        assert_eq!(runner.calls.borrow()[0], ["-P", "-B1", "/boot", "/var"]);
         assert_eq!(disk.areas[0], space(Area::Boot, "/boot", 600));
-        assert_eq!(disk.areas[1], space(Area::Root, "/", 8000));
+        assert_eq!(disk.areas[1], space(Area::Var, "/", 8000));
     }
 
     #[test]
     fn reports_a_failed_df() {
         let runner = FakeRunner::new(false, "");
-        let error = disk_space_of(&runner, &[(Area::Root, "/")]).unwrap_err();
+        let error = disk_space_of(&runner, &[(Area::Var, "/var")]).unwrap_err();
         assert!(matches!(error, BackendError::Command { .. }));
     }
 

@@ -4,7 +4,8 @@ use std::path::Path;
 
 use kua_core::{Backend, BackendError, Facts};
 
-use crate::{boot_files, disk_space, CommandRunner};
+use crate::disk::{boot_files, disk_space};
+use crate::CommandRunner;
 
 /// Reads the state of the system. Only the kernel list is required: if the
 /// free space cannot be read, the checks warn about it.
@@ -22,4 +23,12 @@ pub fn gather_facts(
         // Asked for a kernel to install, when there is one.
         install_size: None,
     })
+}
+
+/// Whether the program runs as root.
+pub fn is_root() -> bool {
+    #[cfg(unix)]
+    return rustix::process::geteuid().is_root();
+    #[cfg(not(unix))]
+    false
 }

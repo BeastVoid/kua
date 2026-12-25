@@ -3,7 +3,7 @@
 use std::error::Error;
 use std::fmt;
 
-use crate::{Family, KernelVersion};
+use crate::KernelVersion;
 
 /// A kernel provided by a package.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,8 +45,6 @@ impl Error for BackendError {}
 ///
 /// Implementations must not change the system.
 pub trait Backend {
-    fn family(&self) -> Family;
-
     /// Kernels present on the system.
     fn installed(&self) -> Result<Vec<Kernel>, BackendError>;
 

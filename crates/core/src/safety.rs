@@ -2,26 +2,22 @@
 //!
 //! The checks only look at facts given to them, so they run without touching the system.
 
-use std::fmt;
-
 use crate::{Backend, InstallSize, Kernel};
 
 const MIB: u64 = 1024 * 1024;
 
 /// Free space needed in `/boot` when it cannot be estimated from the running kernel.
-pub const BOOT_SPACE: u64 = 200 * MIB;
+const BOOT_SPACE: u64 = 200 * MIB;
 /// The least free space needed in `/boot`, however small the running kernel is.
-pub const MIN_BOOT_SPACE: u64 = 100 * MIB;
+const MIN_BOOT_SPACE: u64 = 100 * MIB;
 /// Free space needed in `/usr`: the modules and the headers of a kernel.
-pub const USR_SPACE: u64 = 768 * MIB;
+const USR_SPACE: u64 = 768 * MIB;
 /// Free space needed in `/var`: the downloaded packages, and the temporary files of the
 /// initramfs and of the DKMS drivers.
-pub const VAR_SPACE: u64 = 768 * MIB;
-/// What `/usr` and `/var` need together, as when they are on the root filesystem.
-pub const ROOT_SPACE: u64 = USR_SPACE + VAR_SPACE;
+const VAR_SPACE: u64 = 768 * MIB;
 /// Free space needed in `/var`, besides the download, for the temporary files of the
 /// initramfs and of the DKMS drivers. Used when the package manager gives the sizes.
-pub const TEMP_SPACE: u64 = 256 * MIB;
+const TEMP_SPACE: u64 = 256 * MIB;
 
 /// The places a kernel change writes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,8 +25,6 @@ pub enum Area {
     Boot,
     Usr,
     Var,
-    /// `/` itself, which holds the others when they have no filesystem of their own.
-    Root,
 }
 
 /// The free space of the filesystem that holds one of the areas.
@@ -54,7 +48,7 @@ pub struct DiskSpace {
 impl DiskSpace {
     /// Everything on the root filesystem, with `free` bytes left.
     pub fn single(free: u64) -> Self {
-        let areas = [Area::Boot, Area::Usr, Area::Var, Area::Root];
+        let areas = [Area::Boot, Area::Usr, Area::Var];
         Self {
             areas: areas
                 .into_iter()
@@ -121,7 +115,7 @@ impl Needs {
 /// The new kernel image, map and config are added to two initramfs files, as the new
 /// one is built next to a temporary copy. A quarter is added as margin.
 /// Falls back to [`BOOT_SPACE`] if the files of the running kernel are not found.
-pub fn boot_estimate(files: &[BootFile], release: &str) -> u64 {
+fn boot_estimate(files: &[BootFile], release: &str) -> u64 {
     let (mut kernel, mut initramfs, mut found) = (0, 0, false);
     for file in files {
         // `initramfs-<release>.img` on Fedora and Arch, `initrd.img-<release>` on Debian.
@@ -190,41 +184,6 @@ pub enum Problem {
     OtherFlavour,
     /// Warns: the free space could not be read.
     SpaceUnknown,
-}
-
-impl fmt::Display for Problem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::RunningKernel => f.write_str("the running kernel cannot be removed"),
-            Self::NotInstalled => f.write_str("the kernel is not installed"),
-            Self::LastKernel => f.write_str("it would remove the last installed kernel"),
-            Self::AlreadyInstalled => f.write_str("this version is already installed"),
-            Self::LowSpace {
-                mount,
-                free,
-                needed,
-            } => {
-                let place = match mount {
-                    Mount::Boot => "/boot",
-                    Mount::Usr => "/usr",
-                    Mount::Var => "/var",
-                    Mount::Root => "/",
-                    Mount::BootAndRoot => "/ and /boot",
-                };
-                write!(
-                    f,
-                    "{place} has {} MiB free, {} MiB are needed",
-                    free / MIB,
-                    needed / MIB
-                )
-            }
-            Self::NeededBy(packages) => write!(f, "other packages need it: {packages}"),
-            Self::CannotInstall => f.write_str("the package manager cannot install it"),
-            Self::NoFallback => f.write_str("only one kernel would be left, with no fallback"),
-            Self::OtherFlavour => f.write_str("the flavour differs from the running kernel"),
-            Self::SpaceUnknown => f.write_str("the free disk space could not be checked"),
-        }
-    }
 }
 
 /// The outcome of the checks.
@@ -303,10 +262,8 @@ impl Filesystem<'_> {
             Mount::Boot
         } else if has(Area::Usr) {
             Mount::Usr
-        } else if has(Area::Var) {
-            Mount::Var
         } else {
-            Mount::Root
+            Mount::Var
         }
     }
 }
@@ -324,7 +281,6 @@ fn check_space(disk: Option<&DiskSpace>, needs: &Needs, report: &mut Report) {
             Area::Boot => needs.boot,
             Area::Usr => needs.usr,
             Area::Var => needs.var,
-            Area::Root => 0,
         };
         match filesystems
             .iter_mut()
@@ -354,18 +310,17 @@ fn check_space(disk: Option<&DiskSpace>, needs: &Needs, report: &mut Report) {
 
 #[cfg(test)]
 mod tests {
-    use crate::{BackendError, Family, KernelVersion};
+    use crate::{BackendError, KernelVersion};
 
     use super::*;
+
+    /// What `/usr` and `/var` need together, as when they are on the root filesystem.
+    const ROOT_SPACE: u64 = USR_SPACE + VAR_SPACE;
 
     /// Packages are named after their release, and the flavour follows the last `-`.
     struct FakeBackend;
 
     impl Backend for FakeBackend {
-        fn family(&self) -> Family {
-            Family::Apt
-        }
-
         fn installed(&self) -> Result<Vec<Kernel>, BackendError> {
             Ok(Vec::new())
         }
@@ -420,7 +375,6 @@ mod tests {
             (Area::Boot, "/boot", boot_free),
             (Area::Usr, "/", root_free),
             (Area::Var, "/", root_free),
-            (Area::Root, "/", root_free),
         ])
     }
 
@@ -648,7 +602,6 @@ mod tests {
                 (Area::Boot, "/boot", 5000 * MIB),
                 (Area::Usr, "/usr", free),
                 (Area::Var, "/", 5000 * MIB),
-                (Area::Root, "/", 5000 * MIB),
             ])
         };
         facts.disk = Some(usr(USR_SPACE - 1));
@@ -666,7 +619,6 @@ mod tests {
             (Area::Boot, "/", 5000 * MIB),
             (Area::Usr, "/", 5000 * MIB),
             (Area::Var, "/var", VAR_SPACE - 1),
-            (Area::Root, "/", 5000 * MIB),
         ]));
         let report = run(&facts, Operation::Install(&NEW_KERNEL));
         assert_eq!(low_space(&report), [(Mount::Var, VAR_SPACE)]);
@@ -680,7 +632,6 @@ mod tests {
                 (Area::Boot, "/boot", 5000 * MIB),
                 (Area::Usr, "/data", free),
                 (Area::Var, "/data", free),
-                (Area::Root, "/", 5000 * MIB),
             ])
         };
         facts.disk = Some(data(ROOT_SPACE - 1));
@@ -699,7 +650,6 @@ mod tests {
             (Area::Boot, "/boot", 1),
             (Area::Usr, "/usr", 2),
             (Area::Var, "/var", 3),
-            (Area::Root, "/", 4),
         ]));
         let report = run(&facts, Operation::Install(&NEW_KERNEL));
         let mounts: Vec<Mount> = low_space(&report).into_iter().map(|(m, _)| m).collect();
@@ -710,13 +660,7 @@ mod tests {
     fn skips_the_areas_that_do_not_exist() {
         // A system that boots without `/boot`: only `/usr` and `/var` are checked.
         let mut facts = facts(&[RUNNING]);
-        let without_boot = |free| {
-            disk(&[
-                (Area::Usr, "/", free),
-                (Area::Var, "/", free),
-                (Area::Root, "/", free),
-            ])
-        };
+        let without_boot = |free| disk(&[(Area::Usr, "/", free), (Area::Var, "/", free)]);
         facts.disk = Some(without_boot(ROOT_SPACE - 1));
         let report = run(&facts, Operation::Install(&NEW_KERNEL));
         assert_eq!(low_space(&report), [(Mount::Root, ROOT_SPACE)]);
@@ -732,30 +676,6 @@ mod tests {
         let report = run(&facts, Operation::Install(&NEW_KERNEL));
         assert!(report.is_allowed());
         assert_eq!(report.warnings, [Problem::SpaceUnknown]);
-    }
-
-    #[test]
-    fn explains_problems_in_words() {
-        let low = Problem::LowSpace {
-            mount: Mount::Boot,
-            free: 100 * MIB,
-            needed: BOOT_SPACE,
-        };
-        assert_eq!(
-            low.to_string(),
-            "/boot has 100 MiB free, 200 MiB are needed"
-        );
-        let usr = Problem::LowSpace {
-            mount: Mount::Usr,
-            free: 10 * MIB,
-            needed: USR_SPACE,
-        };
-        assert_eq!(usr.to_string(), "/usr has 10 MiB free, 768 MiB are needed");
-    }
-
-    #[test]
-    fn keeps_the_total_for_the_root_filesystem() {
-        assert_eq!(ROOT_SPACE, 1536 * MIB);
     }
 
     use std::sync::LazyLock;

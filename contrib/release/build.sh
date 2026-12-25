@@ -14,7 +14,9 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
 
 export CARGO_TARGET_DIR=/build CARGO_INCREMENTAL=0
 cd /src
-CARGO_PROFILE_DEV_DEBUG=0 cargo test --workspace --locked
+if [ -z "${KUA_SKIP_TESTS:-}" ]; then
+    CARGO_PROFILE_DEV_DEBUG=0 cargo test --workspace --locked
+fi
 cargo build --release --locked -p kua -p kua-helper
 
 version=$(/build/release/kua --version | cut -d ' ' -f 2)

@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
-use kua_backends::{AptBackend, HelperClient, Outcome};
+use kua_backends::{is_root, AptBackend, HelperClient, Outcome};
 use kua_core::protocol::{Action, Message};
 use kua_core::{Family, Problem, System, Unsupported};
 use slint::{ModelRc, VecModel};
@@ -217,14 +217,6 @@ fn finish(window: &MainWindow, outcome: Outcome, mut output: Vec<String>) {
     window.set_step(Step::Finished);
 }
 
-/// Whether the program runs as root, which it should not: it asks for the password only
-/// when a change needs it.
-fn running_as_root() -> bool {
-    use std::os::unix::fs::MetadataExt;
-    // The owner of `/proc/self` is the user of the process.
-    std::fs::metadata("/proc/self").is_ok_and(|meta| meta.uid() == 0)
-}
-
 /// Asks the helper what the checks say, which needs no password.
 fn start_check(window: &MainWindow, pending: Pending, version: String) {
     window.set_installing(pending.action == Action::Install);
@@ -313,7 +305,8 @@ fn main() -> Result<(), slint::PlatformError> {
     window.set_architecture(summary.architecture.into());
     window.set_package_manager(summary.package_manager.into());
     window.set_unsupported_reason(reason(summary.unsupported));
-    window.set_as_root(running_as_root());
+    // KUA should not run as root: it asks for the password only when a change needs it.
+    window.set_as_root(is_root());
     load_kernels(&window, &system);
 
     let pending: Rc<RefCell<Option<Pending>>> = Rc::default();
