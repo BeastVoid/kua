@@ -164,6 +164,7 @@ fn code(problem: &Problem) -> String {
         Problem::CannotInstall => "cannot-install".to_string(),
         Problem::NoFallback => "no-fallback".to_string(),
         Problem::OtherFlavour => "other-flavour".to_string(),
+        Problem::Upgrades(packages) => format!("upgrades {packages}"),
         Problem::SpaceUnknown => "space-unknown".to_string(),
     }
 }
@@ -194,6 +195,7 @@ fn from_code(text: &str) -> Option<Problem> {
         "cannot-install" => Problem::CannotInstall,
         "no-fallback" => Problem::NoFallback,
         "other-flavour" => Problem::OtherFlavour,
+        "upgrades" => Problem::Upgrades(words.next()?.to_string()),
         "space-unknown" => Problem::SpaceUnknown,
         _ => return None,
     };
@@ -219,6 +221,7 @@ mod tests {
             )),
             Message::Block(Problem::CannotInstall),
             Message::Warn(Problem::NoFallback),
+            Message::Warn(Problem::Upgrades("linux-base,linux-perf".to_string())),
             Message::Size {
                 download: 190_000_000,
                 installed: 308_000_000,

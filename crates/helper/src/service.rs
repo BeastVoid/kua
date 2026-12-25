@@ -80,14 +80,19 @@ fn evaluate(request: &Request, services: &Services) -> Result<Evaluation, (Messa
     // The package manager is asked too, so that the app can tell before the password what
     // would fail after it.
     let mut refusal = None;
+    let mut upgrades = Vec::new();
     let operation = match request.action {
         Action::Install => {
             match services
                 .backend
-                .install_size(&found, &facts.running_release)
+                .install_plan(&found, &facts.running_release)
             {
                 // Without a size, the checks use fixed amounts.
-                Ok(size) => facts.install_size = size,
+                Ok(Some(plan)) => {
+                    facts.install_size = Some(plan.size);
+                    upgrades = plan.upgrades;
+                }
+                Ok(None) => {}
                 Err(error) => {
                     eprintln!("kua-helper: {error}");
                     refusal = Some(Problem::CannotInstall);
@@ -108,6 +113,9 @@ fn evaluate(request: &Request, services: &Services) -> Result<Evaluation, (Messa
     };
     let mut report = check(services.backend, &facts, operation);
     report.blocks.extend(refusal);
+    if !upgrades.is_empty() {
+        report.warnings.push(Problem::Upgrades(upgrades.join(",")));
+    }
     Ok(Evaluation {
         kernel: found,
         report,
@@ -182,7 +190,7 @@ fn find_kernel(
 mod tests {
     use std::cell::RefCell;
 
-    use kua_core::{DiskSpace, KernelVersion};
+    use kua_core::{DiskSpace, InstallPlan, KernelVersion};
 
     use super::*;
 
@@ -195,22 +203,22 @@ mod tests {
         }
     }
 
-    /// `size` is what the package manager says an installation takes.
+    /// `plan` is what the package manager says an installation does.
     struct FakeBackend {
-        size: Option<InstallSize>,
+        plan: Option<InstallPlan>,
     }
 
     impl Backend for FakeBackend {
-        fn install_size(
+        fn install_plan(
             &self,
             kernel: &Kernel,
             release: &str,
-        ) -> Result<Option<InstallSize>, BackendError> {
+        ) -> Result<Option<InstallPlan>, BackendError> {
             assert_eq!(release, RUNNING);
             if kernel.package.ends_with("-broken") {
                 return Err(BackendError::Parse("E: unmet dependencies".to_string()));
             }
-            Ok(self.size)
+            Ok(self.plan.clone())
         }
 
         fn needed_by(&self, kernel: &Kernel) -> Result<Vec<String>, BackendError> {
@@ -295,7 +303,7 @@ mod tests {
     ) -> (i32, Vec<String>) {
         let facts = move || facts.clone();
         let services = Services {
-            backend: &FakeBackend { size: None },
+            backend: &FakeBackend { plan: None },
             executor,
             facts: &facts,
         };
@@ -397,14 +405,20 @@ mod tests {
         assert_eq!(lines, ["result failed apt-get failed"]);
     }
 
-    /// Runs a request against a backend that says an installation takes `size`.
-    fn run_with_size(
+    /// Runs a request against a backend that says an installation takes `size`, and upgrades
+    /// the packages of `upgrades`.
+    fn run_with_plan(
         request: &Request,
         executor: &dyn Executor,
         size: InstallSize,
+        upgrades: &[&str],
     ) -> (i32, Vec<String>) {
         let read = || facts(&[RUNNING]);
-        let backend = FakeBackend { size: Some(size) };
+        let plan = InstallPlan {
+            size,
+            upgrades: upgrades.iter().map(|name| name.to_string()).collect(),
+        };
+        let backend = FakeBackend { plan: Some(plan) };
         let services = Services {
             backend: &backend,
             executor,
@@ -425,7 +439,7 @@ mod tests {
     fn tells_what_an_installation_takes() {
         let recorder = Recorder::default();
         let install = request(Mode::Check, Action::Install, "7.3.0-16-generic");
-        let (code, lines) = run_with_size(&install, &recorder, SMALL);
+        let (code, lines) = run_with_plan(&install, &recorder, SMALL, &[]);
         assert_eq!(code, exit::OK);
         assert_eq!(lines, ["size 190000000 308000000", "result ok"]);
 
@@ -439,6 +453,19 @@ mod tests {
     }
 
     #[test]
+    fn warns_about_packages_that_are_upgraded() {
+        let recorder = Recorder::default();
+        let install = request(Mode::Check, Action::Install, "7.3.0-16-generic");
+        let upgrades = ["linux-base", "linux-perf"];
+        let (code, lines) = run_with_plan(&install, &recorder, SMALL, &upgrades);
+        assert_eq!(code, exit::OK);
+        assert_eq!(
+            lines[1..],
+            ["warn upgrades linux-base,linux-perf", "result ok"]
+        );
+    }
+
+    #[test]
     fn the_size_decides_if_there_is_room() {
         let recorder = Recorder::default();
         let request = request(Mode::Execute, Action::Install, "7.3.0-16-generic");
@@ -447,7 +474,7 @@ mod tests {
             download: 30_000_000_000,
             installed: 60_000_000_000,
         };
-        let (code, lines) = run_with_size(&request, &recorder, huge);
+        let (code, lines) = run_with_plan(&request, &recorder, huge, &[]);
         assert_eq!(code, exit::REFUSED);
         assert_eq!(lines[0], "size 30000000000 60000000000");
         assert!(lines[1].starts_with("block low-space "), "{lines:?}");

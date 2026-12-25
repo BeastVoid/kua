@@ -111,6 +111,9 @@ To remove it again: `sudo sh contrib/install-helper.sh --uninstall`.
 Installing a kernel runs `apt-get install --no-remove`, so it never removes other packages. It
 also installs the packages that the running kernel has, if they are offered for the new one: extra
 drivers, headers (which DKMS drivers such as NVIDIA are built with) and modules such as ZFS.
+Kernels from Debian backports get what they need from there too, usually a newer `linux-base`, and
+the confirmation lists the installed packages that will be upgraded. The metapackages stay where
+they are, so later updates do not come from backports.
 Removing one purges the kernel and the packages that belong only to it (its modules and
 headers). It is simulated first, and refused if `apt` would remove anything else, such as the
 `linux-image-generic` metapackage that depends on the newest kernel. Headers shared by several

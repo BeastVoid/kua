@@ -137,6 +137,7 @@ fn notice(problem: &Problem) -> Notice {
         Problem::CannotInstall => ProblemKind::CannotInstall,
         Problem::NoFallback => ProblemKind::NoFallback,
         Problem::OtherFlavour => ProblemKind::OtherFlavour,
+        Problem::Upgrades(_) => ProblemKind::Upgrades,
         Problem::SpaceUnknown => ProblemKind::SpaceUnknown,
     };
     let (place, free, needed) = match problem {
@@ -152,7 +153,7 @@ fn notice(problem: &Problem) -> Notice {
         _ => Default::default(),
     };
     let packages = match problem {
-        Problem::NeededBy(packages) => packages.replace(',', ", "),
+        Problem::NeededBy(packages) | Problem::Upgrades(packages) => packages.replace(',', ", "),
         _ => String::new(),
     };
     Notice {

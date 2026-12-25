@@ -29,12 +29,13 @@ export enum ProblemKind {
     cannot-install,
     no-fallback,
     other-flavour,
+    upgrades,
     space-unknown,
 }
 
 export struct Notice {
     kind: ProblemKind,
-    // Only for needed by: the names of the packages.
+    // Only for needed by and upgrades: the names of the packages.
     packages: string,
     // Only for low space: where, and how much is free and needed.
     place: string,
@@ -220,6 +221,9 @@ component NoticeList inherits VerticalLayout {
         }
         if (notice.kind == ProblemKind.other-flavour) {
             return @tr("This kernel is of another flavour than the running one.");
+        }
+        if (notice.kind == ProblemKind.upgrades) {
+            return @tr("These installed packages will be upgraded too: {}.", notice.packages);
         }
         return @tr("The free space could not be checked.");
     }

@@ -21,6 +21,14 @@ pub struct InstallSize {
     pub installed: u64,
 }
 
+/// What installing a kernel would do, as the package manager says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallPlan {
+    pub size: InstallSize,
+    /// Installed packages that would be upgraded too, as the kernel needs a newer version.
+    pub upgrades: Vec<String>,
+}
+
 /// Why a backend could not answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendError {
@@ -61,11 +69,11 @@ pub trait Backend {
     /// manager without installing anything. `None` if it cannot tell, and an error if the
     /// installation would fail. It includes the packages that the running kernel, with
     /// `release`, has too.
-    fn install_size(
+    fn install_plan(
         &self,
         _kernel: &Kernel,
         _release: &str,
-    ) -> Result<Option<InstallSize>, BackendError> {
+    ) -> Result<Option<InstallPlan>, BackendError> {
         Ok(None)
     }
 

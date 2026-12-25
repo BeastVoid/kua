@@ -271,7 +271,7 @@ mod tests {
 
         // Only the packages of the kernel itself that are really installed count.
         assert!(system.calls.borrow().contains(
-            &"apt-cache policy linux-modules-extra-7.3.0-11-generic \
+            &"apt-cache policy linux-image-7.3.0-11-generic linux-modules-extra-7.3.0-11-generic \
               linux-headers-7.3.0-11-generic linux-modules-nvidia-580-7.3.0-11-generic"
                 .to_string()
         ));
@@ -280,6 +280,30 @@ mod tests {
             call.ends_with(
                 " -- linux-image-7.3.0-11-generic linux-modules-extra-7.3.0-11-generic \
                  linux-headers-7.3.0-11-generic"
+            ),
+            "{call}"
+        );
+    }
+
+    #[test]
+    fn installs_a_kernel_of_the_backports_with_what_it_needs_from_there() {
+        let mut system = FakeSystem::new("linux-headers-7.3.0-15-generic\tinstalled\n");
+        system.policy = ["linux-image", "linux-headers"]
+            .map(|kind| {
+                format!(
+                    "{kind}-7.3.8-1-generic:\n  Candidate: 7.3.8-1\n  Version table:\n\
+                     \x20    7.3.8-1 100\n        100 http://archive trixie-backports/main\n"
+                )
+            })
+            .concat();
+        AptChanger::new(&system, RUNNING)
+            .install(&kernel("7.3.8-1-generic"), &mut |_| {})
+            .unwrap();
+        let call = &system.real_calls()[0];
+        assert!(
+            call.ends_with(
+                " -- linux-image-7.3.8-1-generic/trixie-backports \
+                 linux-headers-7.3.8-1-generic/trixie-backports"
             ),
             "{call}"
         );
