@@ -27,6 +27,8 @@ pub struct Services<'a> {
     pub facts: &'a dyn Fn() -> Result<Facts, BackendError>,
     /// Why the boot loader cannot do what is asked, if so.
     pub boot_refusal: &'a dyn Fn(Action, &Kernel) -> Option<Problem>,
+    /// What the user must know to start a kernel that was just installed.
+    pub boot_warning: &'a dyn Fn(&Kernel) -> Option<Problem>,
 }
 
 fn say(out: &mut dyn Write, message: &Message) {
@@ -171,6 +173,11 @@ pub fn handle(request: &Request, services: &Services, out: &mut dyn Write) -> i3
         .run(request.action, &evaluation.kernel, &mut progress)
     {
         Ok(()) => {
+            if request.action == Action::Install {
+                if let Some(problem) = (services.boot_warning)(&evaluation.kernel) {
+                    say(out, &Message::Warn(problem));
+                }
+            }
             say(out, &Message::Done);
             exit::OK
         }
@@ -312,6 +319,12 @@ mod tests {
         hidden.then_some(Problem::NotInBootMenu)
     }
 
+    /// The boot menu lacks the kernels for `aws`.
+    fn boot_warning(kernel: &Kernel) -> Option<Problem> {
+        let lacks = kernel.package.ends_with("-aws");
+        lacks.then_some(Problem::NotInBootMenu)
+    }
+
     /// Returns the exit code and the lines that were printed.
     fn run(
         request: &Request,
@@ -324,6 +337,7 @@ mod tests {
             executor,
             facts: &facts,
             boot_refusal: &boot_refusal,
+            boot_warning: &boot_warning,
         };
         let mut out = Vec::new();
         let code = handle(request, &services, &mut out);
@@ -443,6 +457,36 @@ mod tests {
     }
 
     #[test]
+    fn warns_after_an_installation_that_the_boot_menu_lacks_the_kernel() {
+        let recorder = Recorder::default();
+        let install = |mode, executor: &dyn Executor| {
+            let request = request(mode, Action::Install, "7.3.0-1009-aws");
+            run(&request, executor, facts(&[RUNNING]))
+        };
+        // The change was made, so it is no failure.
+        let (code, lines) = install(Mode::Execute, &recorder);
+        assert_eq!(code, exit::OK);
+        assert_eq!(
+            lines,
+            ["warn other-flavour", "warn not-in-boot-menu", "result ok"]
+        );
+        // It is not known before the change, nor after one that failed.
+        let failing = Recorder {
+            fail: true,
+            ..Recorder::default()
+        };
+        for (_, lines) in [
+            install(Mode::Check, &recorder),
+            install(Mode::Execute, &failing),
+        ] {
+            assert!(!lines.contains(&"warn not-in-boot-menu".to_string()));
+        }
+        let removal = request(Mode::Execute, Action::Remove, "7.3.0-1008-aws");
+        let installed = facts(&[RUNNING, "7.3.0-9-generic", "7.3.0-1008-aws"]);
+        assert_eq!(run(&removal, &recorder, installed).1, ["result ok"]);
+    }
+
+    #[test]
     fn only_offered_or_installed_kernels_can_be_changed() {
         let recorder = Recorder::default();
         let install = request(Mode::Execute, Action::Install, "7.3.0-99-generic");
@@ -487,6 +531,7 @@ mod tests {
             executor,
             facts: &read,
             boot_refusal: &boot_refusal,
+            boot_warning: &boot_warning,
         };
         let mut out = Vec::new();
         let code = handle(request, &services, &mut out);

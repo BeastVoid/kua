@@ -3,6 +3,7 @@
 mod apt;
 mod apt_change;
 mod apt_plan;
+mod boot_menu;
 mod command;
 mod disk;
 mod dnf;
@@ -11,6 +12,8 @@ mod dnf_plan;
 mod facts;
 mod grub;
 mod helper_client;
+mod pacman;
+mod pacman_change;
 
 pub use apt::AptBackend;
 pub use apt_change::AptChanger;
@@ -20,6 +23,8 @@ pub use dnf_change::DnfChanger;
 pub use facts::{gather_facts, is_root};
 pub use grub::Grub;
 pub use helper_client::{HelperClient, Outcome};
+pub use pacman::PacmanBackend;
+pub use pacman_change::PacmanChanger;
 
 use kua_core::{Backend, Family};
 
@@ -28,6 +33,7 @@ pub fn backend_for(family: Family) -> Option<Box<dyn Backend + Send + Sync>> {
     match family {
         Family::Apt => Some(Box::new(AptBackend::<SystemRunner>::default())),
         Family::Dnf if dnf::is_dnf5() => Some(Box::new(DnfBackend::default())),
-        Family::Dnf | Family::Pacman => None,
+        Family::Dnf => None,
+        Family::Pacman => Some(Box::new(PacmanBackend::default())),
     }
 }

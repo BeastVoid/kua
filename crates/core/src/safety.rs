@@ -93,8 +93,9 @@ struct Needs {
 }
 
 impl Needs {
-    fn of(facts: &Facts) -> Self {
-        let boot = boot_estimate(&facts.boot_files, &facts.running_release);
+    /// `running` is how the files of the running kernel in `/boot` end.
+    fn of(facts: &Facts, running: &str) -> Self {
+        let boot = boot_estimate(&facts.boot_files, running);
         match facts.install_size {
             // A quarter is added to what the package manager says, as the sizes are
             // rounded, and the system can write a little more while it installs.
@@ -116,13 +117,16 @@ impl Needs {
 ///
 /// The new kernel image, map and config are added to two initramfs files, as the new
 /// one is built next to a temporary copy. A quarter is added as margin.
-/// Falls back to [`BOOT_SPACE`] if the files of the running kernel are not found.
-fn boot_estimate(files: &[BootFile], release: &str) -> u64 {
+/// Falls back to [`BOOT_SPACE`] if the files of the running kernel are not found. `running`
+/// is how their names end: its release, or its package on Arch.
+fn boot_estimate(files: &[BootFile], running: &str) -> u64 {
     let (mut kernel, mut initramfs, mut found) = (0, 0, false);
     for file in files {
-        // `initramfs-<release>.img` on Fedora and Arch, `initrd.img-<release>` on Debian.
+        // `initramfs-<release>.img` on Fedora, `initrd.img-<release>` on Debian, and
+        // `initramfs-<package>.img` on Arch, which can have a bigger `-fallback` one too.
         let name = file.name.strip_suffix(".img").unwrap_or(&file.name);
-        let Some(rest) = name.strip_suffix(release) else {
+        let name = name.strip_suffix("-fallback").unwrap_or(name);
+        let Some(rest) = name.strip_suffix(running) else {
             continue;
         };
         match rest {
@@ -240,17 +244,22 @@ fn check_remove(backend: &dyn Backend, facts: &Facts, kernel: &Kernel, report: &
 }
 
 fn check_install(backend: &dyn Backend, facts: &Facts, kernel: &Kernel, report: &mut Report) {
-    // By version, as the installed package can be the unsigned build.
-    if facts.installed.iter().any(|k| k.version == kernel.version) {
+    if facts.installed.iter().any(|k| backend.is_same(k, kernel)) {
         report.blocks.push(Problem::AlreadyInstalled);
         return;
     }
-    check_space(facts.disk.as_ref(), &Needs::of(facts), report);
-
     let running = facts
         .installed
         .iter()
         .find(|k| backend.is_running(k, &facts.running_release));
+    // On Arch the files in `/boot` are named after the package.
+    let by_package = running.map(|k| k.package.as_str()).filter(|package| {
+        let image = format!("vmlinuz-{package}");
+        facts.boot_files.iter().any(|file| file.name == image)
+    });
+    let needs = Needs::of(facts, by_package.unwrap_or(&facts.running_release));
+    check_space(facts.disk.as_ref(), &needs, report);
+
     if running.is_some_and(|r| backend.flavour(r) != backend.flavour(kernel)) {
         report.warnings.push(Problem::OtherFlavour);
     }
@@ -466,10 +475,58 @@ mod tests {
             boot_file("initramfs-1.0.img", 1000),
         ];
         assert_eq!(boot_estimate(&tiny, "1.0"), MIN_BOOT_SPACE);
-        // The files of Arch kernels do not contain the release.
+        // The size of the initramfs is not known.
         let arch = [boot_file("vmlinuz-linux-cachyos", 18_031_104)];
-        assert_eq!(boot_estimate(&arch, "7.3.9-2-cachyos"), BOOT_SPACE);
+        assert_eq!(boot_estimate(&arch, "linux-cachyos"), BOOT_SPACE);
         assert_eq!(boot_estimate(&[], "7.3.9-2-cachyos"), BOOT_SPACE);
+    }
+
+    /// One package for each flavour, whatever its release, as on Arch.
+    struct FakeArch;
+
+    impl Backend for FakeArch {
+        fn installed(&self) -> Result<Vec<Kernel>, BackendError> {
+            Ok(Vec::new())
+        }
+
+        fn available(&self) -> Result<Vec<Kernel>, BackendError> {
+            Ok(Vec::new())
+        }
+
+        fn flavour(&self, _kernel: &Kernel) -> String {
+            String::new()
+        }
+
+        fn is_running(&self, kernel: &Kernel, _release: &str) -> bool {
+            kernel.package == "linux-zen"
+        }
+
+        fn is_same(&self, one: &Kernel, other: &Kernel) -> bool {
+            one.package == other.package
+        }
+    }
+
+    #[test]
+    fn checks_kernels_that_are_named_after_their_package() {
+        let flavour = |package: &str| Kernel {
+            package: package.to_string(),
+            version: KernelVersion::parse("7.3.11-1").unwrap(),
+        };
+        let mut facts = facts(&[]);
+        facts.installed = vec![flavour("linux-zen")];
+        facts.boot_files = vec![
+            boot_file("vmlinuz-linux-zen", 20 * MIB),
+            boot_file("initramfs-linux-zen.img", 20 * MIB),
+            boot_file("initramfs-linux-zen-fallback.img", 140 * MIB),
+            boot_file("initramfs-linux.img", 900 * MIB),
+        ];
+        facts.disk = Some(layout(1, 20_000 * MIB));
+        let report = check(&FakeArch, &facts, Operation::Install(&flavour("linux")));
+        // Another one with the same version is not installed yet, and needs
+        // (20 + 2 * 160) MiB plus a quarter.
+        assert_eq!(low_space(&report), [(Mount::Boot, 425 * MIB)]);
+        let report = check(&FakeArch, &facts, Operation::Install(&flavour("linux-zen")));
+        assert_eq!(report.blocks, [Problem::AlreadyInstalled]);
     }
 
     #[test]

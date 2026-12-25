@@ -182,8 +182,11 @@ msgstr "Reinicia el equipo para usarlo. Si arranca otro kernel, elige este en la
 msgid "Other packages need this kernel: {}. They usually need the newest one."
 msgstr "Otros paquetes necesitan este kernel: {}. Suelen necesitar el más nuevo."
 
-msgid "The package manager cannot install this kernel and the packages it needs."
-msgstr "El gestor de paquetes no puede instalar este kernel y los paquetes que necesita."
+msgid "The package manager cannot install this kernel and the packages it needs. Updating the system first can help."
+msgstr "El gestor de paquetes no puede instalar este kernel y los paquetes que necesita. Actualizar antes el sistema puede ayudar."
+
+msgid "The kernel is installed, but it is not in the boot menu, so it cannot start yet. Update the menu of your boot loader first."
+msgstr "El kernel está instalado, pero no está en el menú de arranque, así que todavía no puede arrancar. Actualiza antes el menú de tu gestor de arranque."
 
 msgid "The kernel was removed."
 msgstr "Se eliminó el kernel."

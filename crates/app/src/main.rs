@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use kua_backends::{backend_for, is_root, Grub, HelperClient, Outcome};
 use kua_core::protocol::{Action, Message};
-use kua_core::{Problem, System, Unsupported};
+use kua_core::{Family, Problem, System, Unsupported};
 use slint::{ModelRc, VecModel};
 
 use crate::catalog::{Catalog, Row};
@@ -103,7 +103,8 @@ fn load_kernels(window: &MainWindow, system: &System) {
     std::thread::spawn(move || {
         let result = Catalog::load(&*backend, &release);
         let grub = Grub::default();
-        let has_grub = grub.is_used();
+        // Arch can have the same programs, but its menu has other names.
+        let has_grub = family != Family::Pacman && grub.is_used();
         let has_choice = has_grub && grub.has_choice();
         // Fails only if the window is already closed.
         let _ = window.upgrade_in_event_loop(move |window| match result {
@@ -286,7 +287,10 @@ fn start_change(window: &MainWindow, pending: Pending) {
                 show_review(&window, &review);
                 window.set_step(Step::Blocked);
             }
-            other => finish(&window, other, output),
+            other => {
+                window.set_not_in_menu(review.warnings.contains(&Problem::NotInBootMenu));
+                finish(&window, other, output);
+            }
         });
     });
 }
@@ -381,7 +385,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
 #[cfg(test)]
 mod tests {
-    use kua_core::{Family, OsRelease};
+    use kua_core::OsRelease;
 
     use super::*;
 

@@ -5,8 +5,8 @@ A simple app to update or change the Linux kernel, written in Rust.
 ![KUA with the kernels that can be installed](assets/screenshot.png)
 
 > **Status: early development.** KUA lists, installs and removes kernels on Debian-based systems
-> (`apt`: Debian, Ubuntu, Linux Mint) and on Fedora (`dnf` 5). On Debian-based systems it also
-> chooses which kernel starts. Arch support is planned for 0.4.
+> (`apt`: Debian, Ubuntu, Linux Mint), on Fedora (`dnf` 5) and on Arch and its derivatives
+> (`pacman`). On Debian-based systems it also chooses which kernel starts.
 > Keep a kernel that you know works, so you can start it from the boot menu if a new one fails.
 
 ## Supported systems
@@ -16,10 +16,10 @@ A simple app to update or change the Linux kernel, written in Rust.
 | `apt` | Debian, Ubuntu, Linux Mint | Works |
 | `dnf` 5 | Fedora | Works |
 | `dnf` 4 | RHEL and compatible | Not supported yet |
-| `pacman` | Arch and derivatives | Planned for 0.4 |
+| `pacman` | Arch and derivatives | Works |
 
-On `dnf` 4 and `pacman` systems KUA shows your system information and says that listing kernels
-is not available yet. It never changes anything on them.
+On `dnf` 4 systems KUA shows your system information and says that listing kernels is not
+available yet. It never changes anything on them.
 
 Architectures: x86_64, and x86 where the distro still ships a kernel.
 
@@ -28,7 +28,8 @@ Virtual machines work.
 
 > **Warning: boot loaders other than GRUB.** KUA installs and removes kernels, but the scripts of your
 > distro add them to the boot menu. With systemd-boot, Limine, rEFInd or another boot loader, check
-> that a new kernel is in the menu before you remove an old one, as KUA does not check it yet.
+> that a new kernel is in the menu before you remove an old one. KUA only checks it with `pacman`,
+> for GRUB, Limine and systemd-boot, and warns after an installation if the kernel is not there.
 > Choosing the [default kernel](#default-kernel) only works with GRUB on Debian-based systems. If you
 > replaced GRUB and its files are still there, KUA can show that option, but it has no effect.
 
@@ -168,6 +169,25 @@ but the next `dnf upgrade` with a new kernel applies the limit again: to keep mo
 if it is an older one. `dnf` does not report a failed initramfs, so KUA checks that the files of
 the new kernel are in `/boot`. A change also discards an update that waits for the next restart.
 
+With `pacman`, each flavour is one package, such as `linux-lts` or `linux-zen`, and only one version
+of it can be installed. So KUA installs flavours that you do not have yet, with the headers and
+drivers that the running kernel has, if they are offered. It never upgrades a kernel, as Arch only
+supports upgrading the whole system: do that with `sudo pacman -Syu`.
+
+- The kernels come from the package lists of your last update, which KUA does not refresh. If a
+  download is not found, or KUA says that a kernel cannot be installed, update the system first.
+- An installation is refused if it would upgrade other installed packages, and `pacman` gives up if
+  it would have to remove one. A removal is refused if another package needs the kernel.
+- After an upgrade, the running kernel is still the old one until you restart. KUA shows its package
+  with the new version, and does not remove it.
+- `pacman` does not report a failed initramfs or boot menu, so KUA checks the files of the kernel and
+  the menu. With GRUB, Arch does not update the menu by itself: run
+  `sudo grub-mkconfig -o /boot/grub/grub.cfg` after an installation and after a removal.
+- Drivers that are not named after the kernel, such as `nvidia-open`, are not installed for the new
+  one. Use the `-dkms` package of the driver, with the headers of each kernel.
+- If `pacman` was stopped halfway, it leaves the file `/var/lib/pacman/db.lck`, and every change
+  fails. KUA never deletes it: do it yourself if no other `pacman` is running.
+
 What the package manager printed in the last change is in `~/.local/state/kua/last-change.log`.
 
 Only root can read the log of the helper. Each change writes a `start` line before it is made, and
@@ -177,16 +197,14 @@ takes more than 2 MiB.
 
 ## Testing
 
-KUA is tested on four virtual machines, which cover each package manager it will support:
+KUA is tested on four virtual machines, which cover each package manager it supports:
 
 | Package manager | OS | Desktop | Tested |
 |---|---|---|---|
 | `apt` | Xubuntu 26.10 | Xfce | Everything, including real kernel installs and removals |
 | `apt` | LMDE 7 (Debian 13) | Cinnamon | Everything, including real kernel installs and removals |
 | `dnf` | Fedora 45 Workstation | GNOME | Everything, including real kernel installs and removals |
-| `pacman` | CachyOS (Arch-based) | KDE Plasma | System detection and the window |
-
-CachyOS gets the same tests before 0.4 is released.
+| `pacman` | CachyOS (Arch-based) | KDE Plasma | Everything, including real kernel installs and removals |
 
 ## Roadmap
 

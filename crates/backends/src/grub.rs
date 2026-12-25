@@ -31,10 +31,19 @@ const SETTINGS: &str = "/etc/default/grub.d";
 /// Named to be read after the other files, as the last value counts.
 const SETTING: &str = "zz-kua.cfg";
 /// What a boot loader with this interface tells about itself, with UEFI.
-const LOADER: &str = "/sys/firmware/efi/efivars/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
+pub(crate) const LOADER: &str =
+    "/sys/firmware/efi/efivars/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
 
 /// The file systems that GRUB is known to write to, as `grub-probe` and `findmnt` call them.
 const WRITABLE: [&str; 6] = ["ext2", "ext3", "ext4", "fat", "vfat", "xfs"];
+
+/// What the boot loader says that it is, if it does.
+pub(crate) fn loader_name(root: &Path) -> Option<String> {
+    let bytes = fs::read(root.join(LOADER.trim_start_matches('/'))).ok()?;
+    // Some flags, and then text of two bytes for each letter.
+    let name: Vec<u8> = bytes.into_iter().filter(|byte| *byte != 0).collect();
+    Some(String::from_utf8_lossy(&name).into_owned())
+}
 
 #[derive(Debug, Clone)]
 pub struct Grub<R = SystemRunner> {
@@ -60,11 +69,7 @@ impl<R: CommandRunner> Grub<R> {
     /// Whether GRUB starts this system, as far as can be known. Needs no root.
     pub fn is_used(&self) -> bool {
         // systemd-boot leaves the files of GRUB where they are. GRUB may not say its name.
-        let other = fs::read(self.path(LOADER)).is_ok_and(|bytes| {
-            // Some flags, and then text of two bytes for each letter.
-            let name: Vec<u8> = bytes.into_iter().filter(|byte| *byte != 0).collect();
-            !String::from_utf8_lossy(&name).contains("GRUB")
-        });
+        let other = loader_name(&self.root).is_some_and(|name| !name.contains("GRUB"));
         let programs = [UPDATE_GRUB, GRUB_REBOOT, CONFIG];
         !other && programs.iter().all(|file| self.path(file).exists())
     }
