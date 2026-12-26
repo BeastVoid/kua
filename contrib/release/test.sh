@@ -8,8 +8,20 @@ fail() {
     exit 1
 }
 
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
+if [ -x /usr/bin/dnf5 ]; then
+    package=$(echo /out/KUA-*.rpm)
+    add() { dnf5 install -y -q --setopt=install_weak_deps=0 "$@" > /dev/null; }
+    # There is no purge, so the log stays.
+    delete() { dnf5 remove -y -q kua > /dev/null && rm -r /var/log/kua "$setting"; }
+    needed="fontconfig polkit"
+else
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    package=$(echo /out/KUA-*.deb)
+    add() { apt-get install -y -qq --no-install-recommends "$@" > /dev/null; }
+    delete() { apt-get purge -y -qq --autoremove kua > /dev/null; }
+    needed="libfontconfig1 policykit-1"
+fi
 helper=/usr/libexec/kua/kua-helper
 policy=/usr/share/polkit-1/actions/org.kua.helper.policy
 
@@ -29,7 +41,7 @@ check_helper() {
 (cd /out && sha256sum -c KUA-*.sha256)
 
 # The package goes first and leaves nothing, so that both tests start in a clean system.
-apt-get install -y -qq --no-install-recommends /out/KUA-*.deb > /dev/null
+add "$package"
 kua --info
 command -v pkexec > /dev/null || fail "the package did not install pkexec"
 for file in /usr/share/applications/kua.desktop /usr/share/icons/hicolor/scalable/apps/kua.svg; do
@@ -39,14 +51,15 @@ check_helper
 mkdir -p /var/log/kua /etc/default/grub.d
 setting=/etc/default/grub.d/zz-kua.cfg
 echo "GRUB_DEFAULT=0" > "$setting"
-apt-get purge -y -qq --autoremove kua > /dev/null
+delete
 for path in "$helper" "$policy" /usr/bin/kua /var/log/kua "$setting"; do
     [ ! -e "$path" ] || fail "the package left $path"
 done
 echo "The package works."
 
 # What the README asks for. Desktop systems have it already.
-apt-get install -y -qq --no-install-recommends libfontconfig1 policykit-1 > /dev/null
+# shellcheck disable=SC2086
+add $needed
 
 tar -xzf /out/KUA-*.tar.gz -C /tmp
 cd /tmp/KUA-*
