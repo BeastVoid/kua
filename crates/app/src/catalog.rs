@@ -1,7 +1,5 @@
 //! The kernel lists as shown to the user.
 
-use std::collections::HashSet;
-
 use kua_core::{Backend, BackendError, Kernel};
 
 /// One line of a kernel list.
@@ -36,8 +34,6 @@ impl Catalog {
             (installed, available)
         });
         let installed = installed?;
-        let installed_versions: HashSet<String> =
-            installed.iter().map(|k| k.version.to_string()).collect();
         // Unknown for custom kernels, which then see every flavour.
         let running = installed.iter().find(|k| backend.is_running(k, release));
         let flavour = running.map(|k| backend.flavour(k));
@@ -55,8 +51,7 @@ impl Catalog {
         let offered: Vec<Kernel> = available?
             .into_iter()
             .filter(|k| !k.version.is_release_candidate())
-            // By version, as the installed package can be the unsigned one.
-            .filter(|k| !installed_versions.contains(&k.version.to_string()))
+            .filter(|k| !installed.iter().any(|other| backend.is_same(other, k)))
             .collect();
         // The sort is stable, so each group stays newest first.
         let mut grouped: Vec<&Kernel> = offered.iter().collect();
@@ -166,6 +161,48 @@ mod tests {
         let catalog = Catalog::load(&BACKEND, "7.3.0-15-generic").unwrap();
         assert!(catalog.installed[0].running);
         assert!(!versions(&catalog.all_available).contains(&"7.3.0-15-generic"));
+    }
+
+    /// Packages with one version, as the flavours of Arch.
+    struct ByPackage;
+
+    fn flavours(packages: &[&str]) -> Vec<Kernel> {
+        packages
+            .iter()
+            .map(|package| Kernel {
+                package: package.to_string(),
+                version: KernelVersion::parse("7.3.9-1").unwrap(),
+            })
+            .collect()
+    }
+
+    impl Backend for ByPackage {
+        fn installed(&self) -> Result<Vec<Kernel>, BackendError> {
+            Ok(flavours(&["linux-cachyos"]))
+        }
+
+        fn available(&self) -> Result<Vec<Kernel>, BackendError> {
+            Ok(flavours(&["linux-cachyos", "linux-cachyos-bore"]))
+        }
+
+        fn flavour(&self, _kernel: &Kernel) -> String {
+            String::new()
+        }
+
+        fn is_running(&self, kernel: &Kernel, _release: &str) -> bool {
+            kernel.package == "linux-cachyos"
+        }
+
+        fn is_same(&self, one: &Kernel, other: &Kernel) -> bool {
+            one.package == other.package
+        }
+    }
+
+    #[test]
+    fn asks_the_backend_what_is_the_same_kernel() {
+        let catalog = Catalog::load(&ByPackage, "7.3.9-1-cachyos").unwrap();
+        assert_eq!(catalog.available.len(), 1);
+        assert_eq!(catalog.available[0].package, "linux-cachyos-bore");
     }
 
     #[test]

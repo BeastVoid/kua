@@ -18,10 +18,10 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kua_backends::{
-    backend_for, gather_facts, is_root, AptChanger, DnfChanger, Grub, SystemRunner,
+    backend_for, gather_facts, is_root, AptChanger, DnfChanger, Grub, PacmanChanger, SystemRunner,
 };
 use kua_core::protocol::{exit, Action, Message};
-use kua_core::{Family, Kernel, Unsupported};
+use kua_core::{Family, Kernel, Problem, Unsupported};
 
 use crate::journal::Journal;
 use crate::request::{arguments, Mode, Request, USAGE};
@@ -38,6 +38,7 @@ const CHANGE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 enum Packages {
     Apt(AptChanger),
     Dnf(DnfChanger),
+    Pacman(PacmanChanger),
 }
 
 /// The programs that make the changes.
@@ -57,11 +58,13 @@ impl Executor for Changer {
             Action::Install => match &self.packages {
                 Packages::Apt(apt) => apt.install(kernel, progress),
                 Packages::Dnf(dnf) => dnf.install(kernel, progress),
+                Packages::Pacman(pacman) => pacman.install(kernel, progress),
             },
             Action::Remove => {
                 match &self.packages {
                     Packages::Apt(apt) => apt.remove(kernel, progress),
                     Packages::Dnf(dnf) => dnf.remove(kernel, progress),
+                    Packages::Pacman(pacman) => pacman.remove(kernel, progress),
                 }?;
                 // The kernel is gone, and GRUB starts another one, so this is no failure.
                 if let Err(error) = self.grub.forget(kernel) {
@@ -129,18 +132,16 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
     let changes = runner.with_timeout(CHANGE_TIMEOUT);
     let boot_dir = Path::new("/boot");
     let packages = match family {
-        Family::Apt => Some(Packages::Apt(AptChanger::new(changes, &system.kernel))),
-        Family::Dnf => Some(Packages::Dnf(DnfChanger::new(
-            changes,
-            &system.kernel,
-            boot_dir,
-        ))),
-        Family::Pacman => None,
+        Family::Apt => Packages::Apt(AptChanger::new(changes, &system.kernel)),
+        Family::Dnf => Packages::Dnf(DnfChanger::new(changes, &system.kernel, boot_dir)),
+        Family::Pacman => {
+            Packages::Pacman(PacmanChanger::new(changes, &system.kernel, Path::new("/")))
+        }
     };
-    let (Some(backend), Some(packages)) = (backend_for(family), packages) else {
+    let Some(backend) = backend_for(family) else {
         return fail(
             exit::UNSUPPORTED,
-            "only apt and dnf5 are supported by this version",
+            "only apt, dnf5 and pacman are supported by this version",
         );
     };
     let changer = Changer {
@@ -165,8 +166,19 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
         Ok(facts)
     };
     let as_root = request.mode == Mode::Execute;
-    let boot_refusal =
-        |action: Action, kernel: &Kernel| changer.grub.refusal(action, kernel, as_root);
+    let boot_refusal = |action: Action, kernel: &Kernel| match action {
+        // Arch can have `update-grub` too, but the menu has other names there.
+        Action::SetDefault | Action::StartOnce | Action::AlwaysNewest
+            if family == Family::Pacman =>
+        {
+            Some(Problem::NotInBootMenu)
+        }
+        _ => changer.grub.refusal(action, kernel, as_root),
+    };
+    let boot_warning = |kernel: &Kernel| match &changer.packages {
+        Packages::Pacman(pacman) => pacman.boot_warning(kernel),
+        Packages::Apt(_) | Packages::Dnf(_) => None,
+    };
     let journal = Journal::new(Path::new(LOG_FILE), invoker);
     let record = |text: &str| journal.record(now(), text);
     // A change is only made after its first log line is written.
@@ -179,6 +191,7 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
         executor: &executor,
         facts: &facts,
         boot_refusal: &boot_refusal,
+        boot_warning: &boot_warning,
     };
     let code = handle(request, &services, &mut std::io::stdout());
 

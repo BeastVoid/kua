@@ -84,11 +84,15 @@ impl Request {
     }
 }
 
-/// Kernel image packages: `linux-image-7.3.0-15-generic` with `apt`, and
-/// `kernel-core-7.3.11-300.fc45.x86_64` with `dnf`, which has many versions of one name.
+/// Kernel image packages: `linux-image-7.3.0-15-generic` with `apt`,
+/// `kernel-core-7.3.11-300.fc45.x86_64` with `dnf`, which has many versions of one name, and
+/// `linux-zen` with `pacman`, which has one.
 ///
 /// Only a first filter: the package must also be an installed or an offered kernel.
 fn is_kernel_package(name: &str) -> bool {
+    if is_arch_flavour(name) {
+        return true;
+    }
     let prefixes = [
         "linux-image-unsigned-",
         "linux-image-",
@@ -103,6 +107,21 @@ fn is_kernel_package(name: &str) -> bool {
         && release
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || ".+~_-".contains(c))
+}
+
+/// `linux`, `linux-lts` and so on, but not the names of the other packages of a kernel.
+fn is_arch_flavour(name: &str) -> bool {
+    let Some(flavour) = name.strip_prefix("linux") else {
+        return false;
+    };
+    name.len() <= 120
+        && !flavour.starts_with("-image")
+        && !flavour.starts_with("-headers")
+        && !flavour.ends_with("-headers")
+        && !flavour.ends_with('-')
+        && flavour
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-._".contains(c))
 }
 
 #[cfg(test)]
@@ -151,6 +170,9 @@ mod tests {
             "linux-image-unsigned-7.3.0-9-generic",
             "kernel-core-7.3.11-300.fc45.x86_64",
             "kernel-debug-core-7.3.11-300.fc45.x86_64",
+            "linux",
+            "linux-zen",
+            "linux-cachyos-rt-bore",
         ] {
             assert!(parse(&["remove", name]).is_ok(), "{name}");
         }
@@ -209,6 +231,13 @@ mod tests {
             "--purge",
             "-linux-image-7.3.0-9",
             "linux-image-7.3.0-9*",
+            "linux-",
+            "linux-zen-headers",
+            "linux-zen linux",
+            "linux-zen=7.3",
+            "extra/linux-zen",
+            "linux-zen;reboot",
+            "../linux",
             "kernel-core",
             "kernel-core-",
             "kernel-7.3.11-300.fc45.x86_64",

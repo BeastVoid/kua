@@ -345,7 +345,7 @@ component NoticeList inherits VerticalLayout {
             return @tr("Other packages need this kernel: {}. They usually need the newest one.", notice.packages);
         }
         if (notice.kind == ProblemKind.cannot-install) {
-            return @tr("The package manager cannot install this kernel and the packages it needs.");
+            return @tr("The package manager cannot install this kernel and the packages it needs. Updating the system first can help.");
         }
         if (notice.kind == ProblemKind.no-fallback) {
             return @tr("Only one kernel would be left, so there would be no fallback if it fails to start.");
@@ -513,6 +513,8 @@ export component MainWindow inherits Window {
     in property <string> disk-size;
     in property <string> progress-line;
     in property <Ending> ending;
+    // The boot menu lacks the kernel that was just installed.
+    in property <bool> not-in-menu;
     // Where the output of the last change is, or empty if it could not be written.
     in property <string> output-path;
     callback request-change(Change, string, string);
@@ -545,7 +547,8 @@ export component MainWindow inherits Window {
         : root.change == Change.remove ? @tr("Kernel removed")
         : @tr("Startup changed");
     private property <string> done-text:
-        root.change == Change.install && root.has-default ? @tr("Another kernel is the default one. To use the new one, set it as default or start it once from the installed kernels.")
+        root.change == Change.install && root.not-in-menu ? @tr("The kernel is installed, but it is not in the boot menu, so it cannot start yet. Update the menu of your boot loader first.")
+        : root.change == Change.install && root.has-default ? @tr("Another kernel is the default one. To use the new one, set it as default or start it once from the installed kernels.")
         : root.change == Change.install ? @tr("Restart the computer to use it. If another kernel starts, choose this one in the advanced options of the boot menu.")
         : root.change == Change.remove ? @tr("The kernel was removed.")
         : root.change == Change.set-default ? @tr("This kernel starts from now on, also when a newer one is installed.")
@@ -687,7 +690,8 @@ export component MainWindow inherits Window {
             if root.current-tab == 1: VerticalLayout {
                 spacing: 6px;
 
-                CheckBox {
+                // There can be nothing more to show, as with pacman.
+                if root.all-available.length > root.available.length: CheckBox {
                     text: @tr("Show all flavours");
                     checked <=> root.show-all;
                     enabled: root.active;

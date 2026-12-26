@@ -62,6 +62,12 @@ pub trait Backend {
     /// The variant of `kernel`, such as `generic`. Empty if it has none.
     fn flavour(&self, kernel: &Kernel) -> String;
 
+    /// Whether both are the same kernel, so that one is not offered when the other is
+    /// installed. By version, as the installed package can be the unsigned build.
+    fn is_same(&self, one: &Kernel, other: &Kernel) -> bool {
+        one.version == other.version
+    }
+
     /// Whether `kernel` is the one that `uname -r` reports as `release` when it runs.
     fn is_running(&self, kernel: &Kernel, release: &str) -> bool;
 
