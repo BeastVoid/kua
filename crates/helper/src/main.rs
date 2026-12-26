@@ -13,14 +13,16 @@ mod lock;
 mod request;
 mod service;
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kua_backends::{
-    backend_for, gather_facts, is_root, AptChanger, DnfChanger, Grub, PacmanChanger, SystemRunner,
+    backend_for, gather_facts, is_root, AptChanger, DnfChanger, DownloadError, Grub, PacmanChanger,
+    SystemRunner, DOWNLOADS,
 };
-use kua_core::protocol::{exit, Action, Message};
+use kua_core::protocol::{exit, Action, Message, CANCEL};
 use kua_core::{Family, Kernel, Problem, Unsupported};
 
 use crate::journal::Journal;
@@ -29,11 +31,18 @@ use crate::service::{handle, Executor, Logged, Services};
 
 const LOG_FILE: &str = "/var/log/kua/helper.log";
 const LOCK_FILE: &str = "/run/kua-helper.lock";
+const BOOT: &str = "/boot";
 
-/// An installation downloads and builds an initramfs, and can wait for another `apt` or
-/// `dnf`. Stopping it in the middle can leave a package half installed, so this is only
-/// a limit for a command that is stuck.
+/// A slow connection may need long, and the user can cancel. This is for a download that is
+/// stuck when nobody looks.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(3 * 60 * 60);
+/// An installation builds an initramfs, and can wait for another `apt` or `dnf`. Stopping it
+/// in the middle can leave a package half installed, so this is only a limit for a command
+/// that is stuck. The download is not part of it.
 const CHANGE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+/// Whether the user cancelled the download.
+static CANCELLED: AtomicBool = AtomicBool::new(false);
 
 enum Packages {
     Apt(AptChanger),
@@ -41,13 +50,37 @@ enum Packages {
     Pacman(PacmanChanger),
 }
 
+impl Packages {
+    fn new(family: Family, runner: SystemRunner, release: &str) -> Self {
+        match family {
+            Family::Apt => Self::Apt(AptChanger::new(runner, release, Path::new(DOWNLOADS))),
+            Family::Dnf => Self::Dnf(DnfChanger::new(runner, release, Path::new(BOOT))),
+            Family::Pacman => Self::Pacman(PacmanChanger::new(runner, release, Path::new("/"))),
+        }
+    }
+}
+
 /// The programs that make the changes.
 struct Changer {
+    /// The same as `packages`, but with another limit, and the user can stop it.
+    downloads: Packages,
     packages: Packages,
     grub: Grub,
 }
 
 impl Executor for Changer {
+    fn download(
+        &self,
+        kernel: &Kernel,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<(), DownloadError> {
+        match &self.downloads {
+            Packages::Apt(apt) => apt.download(kernel, progress),
+            Packages::Dnf(dnf) => dnf.download(kernel, progress),
+            Packages::Pacman(pacman) => pacman.download(kernel, progress),
+        }
+    }
+
     fn run(
         &self,
         action: Action,
@@ -92,6 +125,22 @@ fn detach() {
 #[cfg(not(unix))]
 fn detach() {}
 
+/// Waits in the background for the app to cancel the download. The end of the input, as when
+/// the app is gone, does not cancel anything.
+fn listen() {
+    std::thread::spawn(|| {
+        // The input comes from the user, so it must not fill the memory.
+        let input = BufReader::new(std::io::stdin().take(1024));
+        if input
+            .lines()
+            .map_while(Result::ok)
+            .any(|line| line == CANCEL)
+        {
+            CANCELLED.store(true, Ordering::Relaxed);
+        }
+    });
+}
+
 /// Nothing from the environment of the caller is passed on.
 fn clean_environment() {
     for (name, _) in std::env::vars_os() {
@@ -130,14 +179,9 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
     };
     let runner = SystemRunner::default();
     let changes = runner.with_timeout(CHANGE_TIMEOUT);
-    let boot_dir = Path::new("/boot");
-    let packages = match family {
-        Family::Apt => Packages::Apt(AptChanger::new(changes, &system.kernel)),
-        Family::Dnf => Packages::Dnf(DnfChanger::new(changes, &system.kernel, boot_dir)),
-        Family::Pacman => {
-            Packages::Pacman(PacmanChanger::new(changes, &system.kernel, Path::new("/")))
-        }
-    };
+    let downloads = runner
+        .with_timeout(DOWNLOAD_TIMEOUT)
+        .with_cancel(&CANCELLED);
     let Some(backend) = backend_for(family) else {
         return fail(
             exit::UNSUPPORTED,
@@ -145,7 +189,8 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
         );
     };
     let changer = Changer {
-        packages,
+        downloads: Packages::new(family, downloads, &system.kernel),
+        packages: Packages::new(family, changes, &system.kernel),
         grub: Grub::new(changes, Path::new("/")),
     };
 
@@ -161,7 +206,7 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
     };
 
     let facts = || {
-        let mut facts = gather_facts(&*backend, &runner, boot_dir, &system.kernel)?;
+        let mut facts = gather_facts(&*backend, &runner, Path::new(BOOT), &system.kernel)?;
         facts.default_release = changer.grub.default_release();
         Ok(facts)
     };
@@ -229,6 +274,7 @@ fn main() {
     }
     if request.mode == Mode::Execute {
         detach();
+        listen();
     }
 
     std::process::exit(run(&request, invoker));

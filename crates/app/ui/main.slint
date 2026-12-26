@@ -21,7 +21,16 @@ export enum Change { install, remove, set-default, start-once, always-newest }
 export enum Step { idle, checking, confirm, blocked, running, finished }
 
 // How a change ended.
-export enum Ending { done, cancelled, not-authorized, busy, missing, failed }
+export enum Ending {
+    done,
+    cancelled,
+    not-authorized,
+    busy,
+    missing,
+    download-cancelled,
+    download-failed,
+    failed,
+}
 
 // Reasons to stop or to be careful, as the safety checks give them.
 export enum ProblemKind {
@@ -512,6 +521,9 @@ export component MainWindow inherits Window {
     in property <string> download-size;
     in property <string> disk-size;
     in property <string> progress-line;
+    // Only the download runs, which can be cancelled, and it was.
+    in property <bool> downloading;
+    in property <bool> cancelling;
     in property <Ending> ending;
     // The boot menu lacks the kernel that was just installed.
     in property <bool> not-in-menu;
@@ -519,6 +531,7 @@ export component MainWindow inherits Window {
     in property <string> output-path;
     callback request-change(Change, string, string);
     callback confirm-change();
+    callback cancel-download();
     callback close-dialog();
     // The texts of the dialog that depend on the change.
     private property <string> question:
@@ -539,7 +552,9 @@ export component MainWindow inherits Window {
         : root.change == Change.start-once ? @tr("Start once")
         : @tr("Always the newest");
     private property <string> running-title:
-        root.change == Change.install ? @tr("Installing...")
+        root.downloading && root.cancelling ? @tr("Cancelling...")
+        : root.downloading ? @tr("Downloading...")
+        : root.change == Change.install ? @tr("Installing...")
         : root.change == Change.remove ? @tr("Removing...")
         : @tr("Changing the startup...");
     private property <string> done-title:
@@ -732,7 +747,8 @@ export component MainWindow inherits Window {
             : root.step == Step.blocked ? @tr("This change is blocked")
             : root.step == Step.running ? root.running-title
             : root.ending == Ending.done ? root.done-title
-            : root.ending == Ending.cancelled ? @tr("Cancelled")
+            : root.ending == Ending.cancelled || root.ending == Ending.download-cancelled ? @tr("Cancelled")
+            : root.ending == Ending.download-failed ? @tr("The download failed")
             : root.ending == Ending.not-authorized ? @tr("Not allowed")
             : root.ending == Ending.busy ? @tr("Busy")
             : @tr("The change failed");
@@ -799,7 +815,7 @@ export component MainWindow inherits Window {
             }
 
             Text {
-                text: @tr("Do not turn off the computer.");
+                text: root.downloading ? @tr("Nothing is changed until everything is downloaded.") : @tr("Do not turn off the computer.");
                 wrap: word-wrap;
                 color: Palette.foreground;
             }
@@ -812,10 +828,30 @@ export component MainWindow inherits Window {
                 : root.ending == Ending.not-authorized ? @tr("You are not allowed to change the system, or the password was wrong.")
                 : root.ending == Ending.busy ? @tr("Another change is running. Try again when it ends.")
                 : root.ending == Ending.missing ? @tr("The KUA helper is not installed. See the README to install it.")
+                : root.ending == Ending.download-cancelled ? @tr("The download was cancelled. Nothing was changed.")
+                : root.ending == Ending.download-failed ? @tr("Nothing was changed. Check the connection and try again. If it fails again, update the system first.")
                 : root.output-path != "" ? @tr("See {} for details.", root.output-path)
                 : @tr("Start KUA in a terminal to see the reason.");
             wrap: word-wrap;
             color: Palette.foreground;
+        }
+
+        if root.step == Step.finished && root.ending == Ending.download-failed && root.output-path != "": Text {
+            text: @tr("See {} for details.", root.output-path);
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+
+        if root.step == Step.running && root.downloading: HorizontalLayout {
+            alignment: end;
+
+            Button {
+                text: @tr("Cancel");
+                enabled: !root.cancelling;
+                clicked => {
+                    root.cancel-download();
+                }
+            }
         }
 
         if root.step == Step.confirm || root.step == Step.blocked || root.step == Step.finished: HorizontalLayout {

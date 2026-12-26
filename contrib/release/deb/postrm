@@ -4,7 +4,7 @@ set -e
 # chose, purging it does not. Without that file GRUB starts the newest kernel again.
 setting=/etc/default/grub.d/zz-kua.cfg
 if [ "$1" = purge ]; then
-    rm -rf /var/log/kua
+    rm -rf /var/log/kua /var/cache/kua
     if [ -e "$setting" ]; then
         rm -f "$setting"
         if command -v update-grub > /dev/null; then

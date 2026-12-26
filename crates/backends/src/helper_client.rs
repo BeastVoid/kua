@@ -5,11 +5,12 @@
 //! what the helper prints on its standard output is read, and it is only shown, as the
 //! result is decided by the exit code.
 
-use std::io::{BufRead, BufReader, ErrorKind};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
 
-use kua_core::protocol::{exit, Action, Message};
+use kua_core::protocol::{exit, Action, Message, CANCEL};
 
 /// Asks the user for a password and starts the helper as root.
 pub const PKEXEC: &str = "/usr/bin/pkexec";
@@ -36,8 +37,30 @@ pub enum Outcome {
     Busy,
     /// `pkexec` or the helper is not installed.
     Missing,
+    /// The user cancelled the download. Nothing was changed.
+    DownloadCancelled,
+    /// The download failed, for this reason. Nothing was changed.
+    DownloadFailed(String),
     /// It did not work, for this reason.
     Failed(String),
+}
+
+/// Cancels the download of a change that runs in another thread.
+#[derive(Debug, Clone, Default)]
+pub struct Canceller(Arc<Mutex<Option<ChildStdin>>>);
+
+impl Canceller {
+    /// Does nothing if the change is not running. The helper ignores it once it installs.
+    pub fn cancel(&self) {
+        if let Some(input) = self.input().as_mut() {
+            // It fails if the helper just ended, and then there is nothing to cancel.
+            let _ = writeln!(input, "{CANCEL}");
+        }
+    }
+
+    fn input(&self) -> std::sync::MutexGuard<'_, Option<ChildStdin>> {
+        self.0.lock().unwrap_or_else(|error| error.into_inner())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -70,20 +93,22 @@ impl HelperClient {
     ) -> Outcome {
         let mut command = Command::new(&self.helper);
         command.arg("check").args(request(action, package));
-        run(command, on_message)
+        run(command, &Canceller::default(), on_message)
     }
 
     /// Makes the change. The user is asked for a password, and the helper tells how it
-    /// goes in `on_message`. It can take minutes, so call it from a thread.
+    /// goes in `on_message`. It can take minutes, so call it from a thread. `canceller` stops
+    /// the download.
     pub fn execute(
         &self,
         action: Action,
         package: &str,
+        canceller: &Canceller,
         on_message: &mut dyn FnMut(&Message),
     ) -> Outcome {
         let mut command = Command::new(&self.pkexec);
         command.arg(&self.helper).args(request(action, package));
-        run(command, on_message)
+        run(command, canceller, on_message)
     }
 }
 
@@ -96,9 +121,13 @@ fn request(action: Action, package: &str) -> Vec<String> {
     args
 }
 
-fn run(mut command: Command, on_message: &mut dyn FnMut(&Message)) -> Outcome {
+fn run(
+    mut command: Command,
+    canceller: &Canceller,
+    on_message: &mut dyn FnMut(&Message),
+) -> Outcome {
     let started = command
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         // The error output is for people at a terminal, and could be anything.
         .stderr(Stdio::null())
@@ -108,6 +137,8 @@ fn run(mut command: Command, on_message: &mut dyn FnMut(&Message)) -> Outcome {
         Err(error) if error.kind() == ErrorKind::NotFound => return Outcome::Missing,
         Err(error) => return Outcome::Failed(format!("could not start the helper: {error}")),
     };
+
+    *canceller.input() = child.stdin.take();
 
     let mut reason = None;
     if let Some(stdout) = child.stdout.take() {
@@ -122,6 +153,7 @@ fn run(mut command: Command, on_message: &mut dyn FnMut(&Message)) -> Outcome {
             on_message(&message);
         }
     }
+    canceller.input().take();
     let status = match child.wait() {
         Ok(status) => status,
         Err(error) => return Outcome::Failed(error.to_string()),
@@ -131,6 +163,8 @@ fn run(mut command: Command, on_message: &mut dyn FnMut(&Message)) -> Outcome {
         Some(exit::OK) => Outcome::Done,
         Some(exit::REFUSED) => Outcome::Refused,
         Some(exit::BUSY) => Outcome::Busy,
+        Some(exit::CANCELLED) => Outcome::DownloadCancelled,
+        Some(exit::DOWNLOAD_FAILED) => Outcome::DownloadFailed(reason.unwrap_or_default()),
         Some(PKEXEC_DISMISSED) => Outcome::Cancelled,
         Some(PKEXEC_NOT_AUTHORIZED) => Outcome::NotAuthorized,
         Some(code) => {
@@ -200,6 +234,7 @@ mod tests {
             client.execute(
                 Action::Install,
                 "linux-image-7.3.0-11-generic",
+                &Canceller::default(),
                 &mut on_message,
             )
         } else {
@@ -258,8 +293,30 @@ mod tests {
         assert_eq!(failed(exit::UNSUPPORTED), broke);
         assert_eq!(failed(exit::NOT_ROOT), broke);
         assert_eq!(failed(exit::BUSY), Outcome::Busy);
+        assert_eq!(failed(exit::CANCELLED), Outcome::DownloadCancelled);
+        let no_download = Outcome::DownloadFailed("it broke".to_string());
+        assert_eq!(failed(exit::DOWNLOAD_FAILED), no_download);
         assert_eq!(failed(PKEXEC_DISMISSED), Outcome::Cancelled);
         assert_eq!(failed(PKEXEC_NOT_AUTHORIZED), Outcome::NotAuthorized);
+    }
+
+    #[test]
+    fn a_download_can_be_cancelled() {
+        let fakes = Fakes::new("cancel");
+        // It waits for a line, and only the right one gives this code.
+        let script = "echo downloading; read line; [ \"$line\" = cancel ] && exit 7; exit 1";
+        let helper = fakes.program("helper", script);
+        let pkexec = fakes.program("pkexec", "exec \"$@\"");
+        let client = HelperClient::with_programs(&pkexec, &helper);
+        let canceller = Canceller::default();
+        // Nothing runs yet.
+        canceller.cancel();
+        let outcome = client.execute(Action::Install, "linux-image-x", &canceller, &mut |m| {
+            assert_eq!(*m, Message::Downloading);
+            canceller.cancel();
+        });
+        assert_eq!(outcome, Outcome::DownloadCancelled);
+        canceller.cancel();
     }
 
     #[test]
@@ -311,9 +368,12 @@ mod tests {
         let pkexec = fakes.program("pkexec", "exec \"$@\"");
         let client = HelperClient::with_programs(&pkexec, &helper);
         let mut messages = Vec::new();
-        client.execute(Action::Remove, "linux-image-x; rm -rf /", &mut |m| {
-            messages.push(m.to_string())
-        });
+        client.execute(
+            Action::Remove,
+            "linux-image-x; rm -rf /",
+            &Canceller::default(),
+            &mut |m| messages.push(m.to_string()),
+        );
         assert_eq!(messages, ["log remove", "log linux-image-x; rm -rf /"]);
 
         messages.clear();
@@ -323,7 +383,7 @@ mod tests {
         assert_eq!(messages, ["log check", "log install", "log linux-image-y"]);
 
         messages.clear();
-        client.execute(Action::AlwaysNewest, "", &mut |m| {
+        client.execute(Action::AlwaysNewest, "", &Canceller::default(), &mut |m| {
             messages.push(m.to_string())
         });
         assert_eq!(messages, ["log always-newest"]);

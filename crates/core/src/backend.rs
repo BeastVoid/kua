@@ -36,6 +36,8 @@ pub enum BackendError {
     Command { program: String, message: String },
     /// The output of a command was not understood.
     Parse(String),
+    /// The user stopped the command.
+    Cancelled,
 }
 
 impl fmt::Display for BackendError {
@@ -43,6 +45,7 @@ impl fmt::Display for BackendError {
         match self {
             Self::Command { program, message } => write!(f, "{program} failed: {message}"),
             Self::Parse(text) => write!(f, "unexpected output: {text}"),
+            Self::Cancelled => f.write_str("it was cancelled"),
         }
     }
 }

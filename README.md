@@ -163,6 +163,12 @@ installation, the helper asks `apt` for the download and disk sizes and checks t
 them. A change goes on if you close KUA or press Ctrl+C in its terminal, as stopping it halfway can
 leave a kernel that does not start.
 
+An installation has two steps. First everything is downloaded, which changes nothing, so you can
+cancel it, and a connection that fails or stops does no harm. Then KUA installs what was downloaded,
+and that cannot be cancelled. The package manager checks the packages: `apt` with the hashes of its
+signed lists, `dnf` and `pacman` with the signature of each package. KUA never turns that off. A
+download without a connection can take minutes to give up, as `dnf` tries every mirror.
+
 With `dnf`, KUA lists the normal and the debug kernels of Fedora, and installs and removes all the
 packages of a kernel together, with the drivers that `akmods` built for it. Both are simulated
 first, and refused if they would remove anything else. `dnf` keeps only three kernels by default

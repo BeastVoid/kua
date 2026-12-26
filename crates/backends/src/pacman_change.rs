@@ -7,6 +7,7 @@ use kua_core::{Backend, Kernel, Problem};
 
 use crate::boot_menu::is_in_menu;
 use crate::disk::boot_files;
+use crate::download::{download, DownloadError};
 use crate::pacman::{arguments, PacmanBackend, PACMAN};
 use crate::{CommandRunner, SystemRunner};
 
@@ -25,8 +26,28 @@ impl<R: CommandRunner> PacmanChanger<R> {
         }
     }
 
+    /// Downloads what [`Self::install`] needs, and changes nothing else.
+    pub fn download(
+        &self,
+        kernel: &Kernel,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<(), DownloadError> {
+        let packages = self.backend.to_install(kernel, &self.release)?;
+        self.backend.simulate_install(kernel, &packages)?;
+        let options = [
+            "-S",
+            "--downloadonly",
+            "--needed",
+            "--noconfirm",
+            "--noprogressbar",
+        ];
+        let args = arguments(&options, &packages);
+        download(&self.backend.runner, PACMAN, &args, progress)
+    }
+
     /// Installs the kernel with what it depends on, and with the packages that the running
-    /// kernel has too. `progress` gets each line `pacman` prints.
+    /// kernel has too. `progress` gets each line `pacman` prints. What is downloaded already is
+    /// not downloaded again.
     ///
     /// It is simulated first, as nothing else tells about packages that would be upgraded.
     /// `--noconfirm` answers no when `pacman` asks whether to remove a package that is in
@@ -38,13 +59,7 @@ impl<R: CommandRunner> PacmanChanger<R> {
             .simulate_install(kernel, &packages)
             .map_err(|e| e.to_string())?;
 
-        self.run(&["-S", "--needed"], &packages, progress)
-            .map_err(|error| {
-                format!(
-                    "{error}. If a download was not found, the package lists are old: update \
-                     the system with pacman -Syu and try again"
-                )
-            })?;
+        self.run(&["-S", "--needed"], &packages, progress)?;
         self.require_state(&kernel.package, true)?;
         self.require_files(&kernel.package)
     }
@@ -244,6 +259,24 @@ mod tests {
     }
 
     #[test]
+    fn downloads_the_same_without_installing() {
+        let mut system = FakeSystem::new(INSTALL, [false, false]);
+        let root = root("download");
+        let run = |system: &FakeSystem| {
+            PacmanChanger::new(system, RUNNING, &root.0).download(&kernel_of(NEW), &mut |_| {})
+        };
+        assert_eq!(run(&system), Ok(()));
+        assert_eq!(
+            system.real_calls(),
+            [format!(
+                "-S --downloadonly --needed --noconfirm --noprogressbar -- {NEW} {NEW}-headers"
+            )]
+        );
+        system.succeeds = false;
+        assert!(matches!(run(&system), Err(DownloadError::Failed(_))));
+    }
+
+    #[test]
     fn refuses_an_installation_that_upgrades_something() {
         let more = format!("linux-firmware 20261201-1 5\n{INSTALL}");
         let system = FakeSystem::new(&more, [false, true]);
@@ -262,7 +295,7 @@ mod tests {
         system = FakeSystem::new(INSTALL, [false, false]);
         system.succeeds = false;
         let error = install(&system, &root).unwrap_err();
-        assert!(error.starts_with("pacman failed. "), "{error}");
+        assert_eq!(error, "pacman failed");
     }
 
     #[test]

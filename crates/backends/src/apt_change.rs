@@ -1,9 +1,14 @@
 //! Installing and removing kernels with `apt-get`. Only the helper, which runs as root,
 //! makes changes, and only after the safety checks allowed them.
 
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+
 use kua_core::Kernel;
 
 use crate::apt::{to_install, to_remove, APT_GET, DPKG_QUERY};
+use crate::download::{download, DownloadError};
 use crate::{CommandRunner, SystemRunner};
 
 /// Options for every change. Nothing may ask a question, as nobody can answer, and an
@@ -31,30 +36,93 @@ fn arguments<'a>(before: &[&'a str], packages: &'a [String]) -> Vec<&'a str> {
     args
 }
 
+/// Where the packages are downloaded. `apt` checks the hash of what it downloads, but trusts a
+/// file that is in its own cache already if it has the right size. One that is damaged, as after
+/// a power cut, would only fail in the middle of the installation. So each download starts
+/// with an empty folder.
+pub const DOWNLOADS: &str = "/var/cache/kua";
+
 #[derive(Debug, Clone)]
 pub struct AptChanger<R = SystemRunner> {
     runner: R,
     /// The running kernel, as `uname -r` prints it.
     release: String,
+    downloads: PathBuf,
 }
 
 impl<R: CommandRunner> AptChanger<R> {
-    pub fn new(runner: R, release: &str) -> Self {
+    /// `downloads` is an own folder for the packages, such as [`DOWNLOADS`].
+    pub fn new(runner: R, release: &str, downloads: &Path) -> Self {
         Self {
             runner,
             release: release.to_string(),
+            downloads: downloads.to_path_buf(),
         }
     }
 
+    /// The option that makes `apt-get` use the folder.
+    fn folder(&self) -> String {
+        format!("Dir::Cache::archives={}", self.downloads.display())
+    }
+
+    fn delete_downloads(&self) -> io::Result<()> {
+        match fs::remove_dir_all(&self.downloads) {
+            Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Downloads what [`Self::install`] needs, and changes nothing else.
+    pub fn download(
+        &self,
+        kernel: &Kernel,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<(), DownloadError> {
+        let packages = to_install(&self.runner, kernel, &self.release)?;
+        // `apt-get` makes the folder again.
+        self.delete_downloads().map_err(|error| {
+            let folder = self.downloads.display();
+            DownloadError::NotStarted(format!("could not empty {folder}: {error}"))
+        })?;
+        let folder = self.folder();
+        let options = [
+            "install",
+            "--download-only",
+            "--no-remove",
+            "-o",
+            WAIT,
+            "-o",
+            &folder,
+        ];
+        let args = arguments(&options, &packages);
+        let result = download(&self.runner, APT_GET, &args, progress);
+        if result.is_err() {
+            let _ = self.delete_downloads();
+        }
+        result
+    }
+
     /// Installs the kernel with what it depends on, and with the packages that the running
-    /// kernel has too. `progress` gets each line `apt-get` prints.
+    /// kernel has too. `progress` gets each line `apt-get` prints. Everything must be
+    /// downloaded already.
     ///
     /// `--no-remove` makes `apt-get` give up instead of removing other packages.
     pub fn install(&self, kernel: &Kernel, progress: &mut dyn FnMut(&str)) -> Result<(), String> {
         let packages =
             to_install(&self.runner, kernel, &self.release).map_err(|e| e.to_string())?;
-        let args = arguments(&["install", "--no-remove", "-o", WAIT], &packages);
-        self.run(&args, progress)?;
+        let folder = self.folder();
+        let options = [
+            "install",
+            "--no-download",
+            "--no-remove",
+            "-o",
+            WAIT,
+            "-o",
+            &folder,
+        ];
+        let result = self.run(&arguments(&options, &packages), progress);
+        let _ = self.delete_downloads();
+        result?;
         self.require_state(&kernel.package, true)
     }
 
@@ -133,6 +201,11 @@ mod tests {
     }
 
     const RUNNING: &str = "7.3.0-15-generic";
+
+    /// A folder that is not there.
+    fn downloads() -> PathBuf {
+        std::env::temp_dir().join("kua-no-downloads")
+    }
 
     fn kernel(release: &str) -> Kernel {
         Kernel {
@@ -228,7 +301,7 @@ mod tests {
     fn installs_with_safe_options() {
         let system = FakeSystem::new("");
         let mut log = Vec::new();
-        let changer = AptChanger::new(&system, RUNNING);
+        let changer = AptChanger::new(&system, RUNNING, &downloads());
         changer
             .install(&kernel("7.3.0-11-generic"), &mut |line| {
                 log.push(line.to_string())
@@ -239,7 +312,9 @@ mod tests {
         assert_eq!(calls.len(), 1);
         let call = &calls[0];
         assert!(
-            call.starts_with("apt-get install --no-remove -o DPkg::Lock::Timeout=120 -y "),
+            call.starts_with(
+                "apt-get install --no-download --no-remove -o DPkg::Lock::Timeout=120 -o "
+            ),
             "{call}"
         );
         // Or a timeout would not stop `dpkg`.
@@ -249,6 +324,50 @@ mod tests {
         assert!(call.ends_with(" -- linux-image-7.3.0-11-generic"), "{call}");
         // What apt printed reaches the caller.
         assert_eq!(log, ["Setting up the kernel ...", "Warning: a warning"]);
+    }
+
+    #[test]
+    fn downloads_the_same_without_installing() {
+        let mut system = FakeSystem::new("");
+        let changer = |system: &FakeSystem| {
+            let new = kernel("7.3.0-11-generic");
+            AptChanger::new(system, RUNNING, &downloads()).download(&new, &mut |_| {})
+        };
+        assert_eq!(changer(&system), Ok(()));
+        let call = &system.real_calls()[0];
+        assert!(
+            call.starts_with("apt-get install --download-only --no-remove "),
+            "{call}"
+        );
+        assert!(call.ends_with(" -- linux-image-7.3.0-11-generic"), "{call}");
+
+        system.apt_succeeds = false;
+        assert!(matches!(changer(&system), Err(DownloadError::Failed(_))));
+    }
+
+    #[test]
+    fn never_uses_packages_of_another_time() {
+        let folder = std::env::temp_dir().join(format!("kua-downloads-{}", std::process::id()));
+        let old = folder.join("old.deb");
+        let put_old = || {
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(&old, "damaged").unwrap();
+        };
+        let system = FakeSystem::new("");
+        let changer = AptChanger::new(&system, RUNNING, &folder);
+        let new = kernel("7.3.0-11-generic");
+        put_old();
+        changer.download(&new, &mut |_| {}).unwrap();
+        assert!(!old.exists());
+        // Nothing is left after the installation either.
+        put_old();
+        changer.install(&new, &mut |_| {}).unwrap();
+        assert!(!folder.exists());
+        // Both use the folder, and not the cache of `apt`.
+        let option = format!(" -o Dir::Cache::archives={} ", folder.display());
+        let calls = system.real_calls();
+        assert_eq!(calls.len(), 2);
+        assert!(calls.iter().all(|call| call.contains(&option)), "{calls:?}");
     }
 
     #[test]
@@ -265,7 +384,7 @@ mod tests {
         system.policy = "linux-modules-extra-7.3.0-11-generic:\n        500 http://archive main\n\
                          linux-headers-7.3.0-11-generic:\n        500 http://archive main\n"
             .to_string();
-        AptChanger::new(&system, RUNNING)
+        AptChanger::new(&system, RUNNING, &downloads())
             .install(&kernel("7.3.0-11-generic"), &mut |_| {})
             .unwrap();
 
@@ -296,7 +415,7 @@ mod tests {
                 )
             })
             .concat();
-        AptChanger::new(&system, RUNNING)
+        AptChanger::new(&system, RUNNING, &downloads())
             .install(&kernel("7.3.8-1-generic"), &mut |_| {})
             .unwrap();
         let call = &system.real_calls()[0];
@@ -313,7 +432,7 @@ mod tests {
     fn an_installation_that_fails_is_an_error() {
         let mut system = FakeSystem::new("");
         system.apt_succeeds = false;
-        let error = AptChanger::new(&system, RUNNING)
+        let error = AptChanger::new(&system, RUNNING, &downloads())
             .install(&kernel("7.3.0-11-generic"), &mut |_| {})
             .unwrap_err();
         assert!(error.contains("apt-get failed"), "{error}");
@@ -324,7 +443,7 @@ mod tests {
         // `apt-get` exited well, but the package is not there.
         let mut system = FakeSystem::new("");
         system.status = Some("config-files");
-        let error = AptChanger::new(&system, RUNNING)
+        let error = AptChanger::new(&system, RUNNING, &downloads())
             .install(&kernel("7.3.0-11-generic"), &mut |_| {})
             .unwrap_err();
         assert!(error.contains("is not installed"), "{error}");
@@ -352,7 +471,7 @@ linux-headers-7.3.0-9-gcp\tnot-installed
                              Purg linux-modules-7.3.0-9-generic [7.3.0-9.9]\n"
             .to_string();
         system.status = None;
-        AptChanger::new(&system, RUNNING)
+        AptChanger::new(&system, RUNNING, &downloads())
             .remove(&kernel("7.3.0-9-generic"), &mut |_| {})
             .unwrap();
 
@@ -378,7 +497,7 @@ linux-headers-7.3.0-9-gcp\tnot-installed
         // `7.3.0-9` must not take `7.3.0-19`.
         let mut system = FakeSystem::new(LISTING);
         system.status = None;
-        AptChanger::new(&system, RUNNING)
+        AptChanger::new(&system, RUNNING, &downloads())
             .remove(&kernel("7.3.0-9-generic"), &mut |_| {})
             .unwrap();
         let calls = system.real_calls();
@@ -393,7 +512,7 @@ linux-headers-7.3.0-9-gcp\tnot-installed
                              Remv linux-image-generic [7.3.0.19.19]\n\
                              Remv linux-generic [7.3.0.19.19]\n"
             .to_string();
-        let error = AptChanger::new(&system, RUNNING)
+        let error = AptChanger::new(&system, RUNNING, &downloads())
             .remove(&kernel("7.3.0-19-generic"), &mut |_| {})
             .unwrap_err();
         assert!(
@@ -408,7 +527,7 @@ linux-headers-7.3.0-9-gcp\tnot-installed
     #[test]
     fn refuses_to_remove_a_kernel_that_is_not_installed() {
         let system = FakeSystem::new(LISTING);
-        let error = AptChanger::new(&system, RUNNING)
+        let error = AptChanger::new(&system, RUNNING, &downloads())
             .remove(&kernel("7.3.0-8-generic"), &mut |_| {})
             .unwrap_err();
         assert_eq!(error, "that kernel is not installed");
@@ -419,7 +538,7 @@ linux-headers-7.3.0-9-gcp\tnot-installed
     fn a_removal_that_did_not_happen_is_an_error() {
         let system = FakeSystem::new(LISTING);
         // dpkg still says it is installed.
-        let error = AptChanger::new(&system, RUNNING)
+        let error = AptChanger::new(&system, RUNNING, &downloads())
             .remove(&kernel("7.3.0-9-generic"), &mut |_| {})
             .unwrap_err();
         assert!(error.contains("still installed"), "{error}");
@@ -429,7 +548,7 @@ linux-headers-7.3.0-9-gcp\tnot-installed
     fn the_simulation_comes_between_waiting_and_the_real_removal() {
         let mut system = FakeSystem::new(LISTING);
         system.status = None;
-        AptChanger::new(&system, RUNNING)
+        AptChanger::new(&system, RUNNING, &downloads())
             .remove(&kernel("7.3.0-9-generic"), &mut |_| {})
             .unwrap();
         let calls = system.calls.borrow();
