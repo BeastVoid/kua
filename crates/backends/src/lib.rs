@@ -9,6 +9,7 @@ mod disk;
 mod dnf;
 mod dnf_change;
 mod dnf_plan;
+mod download;
 mod facts;
 mod grub;
 mod helper_client;
@@ -16,13 +17,14 @@ mod pacman;
 mod pacman_change;
 
 pub use apt::AptBackend;
-pub use apt_change::AptChanger;
+pub use apt_change::{AptChanger, DOWNLOADS};
 pub use command::{CommandOutput, CommandRunner, SystemRunner};
 pub use dnf::DnfBackend;
 pub use dnf_change::DnfChanger;
+pub use download::DownloadError;
 pub use facts::{gather_facts, is_root};
 pub use grub::Grub;
-pub use helper_client::{HelperClient, Outcome};
+pub use helper_client::{Canceller, HelperClient, Outcome};
 pub use pacman::PacmanBackend;
 pub use pacman_change::PacmanChanger;
 

@@ -28,7 +28,12 @@ impl Review {
                 download,
                 installed,
             } => self.size = Some((*download, *installed)),
-            Message::Log(_) | Message::Done | Message::Refused | Message::Failed(_) => {}
+            Message::Downloading
+            | Message::Installing
+            | Message::Log(_)
+            | Message::Done
+            | Message::Refused
+            | Message::Failed(_) => {}
         }
     }
 }

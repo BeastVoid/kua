@@ -23,7 +23,14 @@ pub mod exit {
     pub const BUSY: i32 = 5;
     /// Changes need root.
     pub const NOT_ROOT: i32 = 6;
+    /// The user cancelled the download. Nothing was changed.
+    pub const CANCELLED: i32 = 7;
+    /// The download failed. Nothing was changed.
+    pub const DOWNLOAD_FAILED: i32 = 8;
 }
+
+/// The line that the app writes to the helper to stop the download.
+pub const CANCEL: &str = "cancel";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -80,6 +87,10 @@ pub enum Message {
     /// What an installation downloads and writes to disk, in bytes, as the package
     /// manager says. Sent before the checks, for the app to show.
     Size { download: u64, installed: u64 },
+    /// The download starts. Until [`Self::Installing`] it can be cancelled.
+    Downloading,
+    /// Everything is downloaded, and the system changes from now on.
+    Installing,
     /// A line of what the package manager printed while it made the change.
     Log(String),
     /// The check passed, or the change was made.
@@ -107,6 +118,8 @@ impl fmt::Display for Message {
                 installed,
             } => write!(f, "size {download} {installed}"),
             Self::Log(line) => write!(f, "log {}", one_line(line)),
+            Self::Downloading => f.write_str("downloading"),
+            Self::Installing => f.write_str("installing"),
             Self::Done => f.write_str("result ok"),
             Self::Refused => f.write_str("result refused"),
             // One line only, so that the output stays easy to read.
@@ -149,6 +162,8 @@ impl FromStr for Message {
         }
         match line {
             "log" => Ok(Self::Log(String::new())),
+            "downloading" => Ok(Self::Downloading),
+            "installing" => Ok(Self::Installing),
             "result ok" => Ok(Self::Done),
             "result refused" => Ok(Self::Refused),
             _ => Err(()),
@@ -258,6 +273,8 @@ mod tests {
             },
             Message::Log("Setting up linux-image-7.3.0-11-generic (7.3.0-11.11) ...".to_string()),
             Message::Log(String::new()),
+            Message::Downloading,
+            Message::Installing,
             Message::Done,
             Message::Refused,
             Message::Failed("apt-get failed: exit status 100".to_string()),

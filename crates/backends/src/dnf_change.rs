@@ -9,6 +9,7 @@ use crate::disk::boot_files;
 use crate::dnf::{
     release_of, simulate_install, to_install, to_remove, DNF, INSTALL_OPTIONS, REMOVE_OPTION, RPM,
 };
+use crate::download::{download, DownloadError};
 use crate::{CommandRunner, SystemRunner};
 
 #[derive(Debug, Clone)]
@@ -28,9 +29,30 @@ impl<R: CommandRunner> DnfChanger<R> {
         }
     }
 
+    /// Downloads what [`Self::install`] needs, and changes nothing else. The package lists of
+    /// the simulation are used, so that the result is the same.
+    pub fn download(
+        &self,
+        kernel: &Kernel,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<(), DownloadError> {
+        let packages = to_install(&self.runner, kernel, &self.release)?;
+        simulate_install(&self.runner, &packages)?;
+        let mut args = vec![
+            "install",
+            "--downloadonly",
+            "-y",
+            "--setopt=cacheonly=metadata",
+        ];
+        args.extend(INSTALL_OPTIONS);
+        args.push("--");
+        args.extend(packages.iter().map(String::as_str));
+        download(&self.runner, DNF, &args, progress)
+    }
+
     /// Installs the kernel with what it depends on, and with the packages that the running
     /// kernel has too. `progress` gets each line `dnf5` prints. Another `dnf5` that is
-    /// running is waited for.
+    /// running is waited for. Everything must be downloaded already.
     ///
     /// It is simulated first, as `dnf5` has no option to never remove a package.
     pub fn install(&self, kernel: &Kernel, progress: &mut dyn FnMut(&str)) -> Result<(), String> {
@@ -38,8 +60,7 @@ impl<R: CommandRunner> DnfChanger<R> {
             to_install(&self.runner, kernel, &self.release).map_err(|e| e.to_string())?;
         simulate_install(&self.runner, &packages).map_err(|e| e.to_string())?;
 
-        // The package lists of the simulation are used, so that the result is the same.
-        let mut args = vec!["install", "-y", "--setopt=cacheonly=metadata"];
+        let mut args = vec!["install", "-y", "--setopt=cacheonly=all"];
         args.extend(INSTALL_OPTIONS);
         self.run(args, &packages, progress)?;
         self.require_state(&kernel.package, true)?;
@@ -214,11 +235,28 @@ mod tests {
         assert_eq!(
             system.real_calls(),
             [format!(
-                "dnf5 install -y --setopt=cacheonly=metadata --setopt=installonly_limit=0 \
+                "dnf5 install -y --setopt=cacheonly=all --setopt=installonly_limit=0 \
                  --setopt=allow_downgrade=0 -- kernel-core-{NEW} kernel-modules-{NEW}"
             )]
         );
         assert_eq!(log, ["Running transaction"]);
+    }
+
+    #[test]
+    fn downloads_the_same_without_installing() {
+        let mut system = FakeSystem::new(INSTALL, true);
+        let run = |system: &FakeSystem| changer(system).download(&kernel(NEW), &mut |_| {});
+        assert_eq!(run(&system), Ok(()));
+        assert_eq!(
+            system.real_calls(),
+            [format!(
+                "dnf5 install --downloadonly -y --setopt=cacheonly=metadata \
+                 --setopt=installonly_limit=0 --setopt=allow_downgrade=0 -- \
+                 kernel-core-{NEW} kernel-modules-{NEW}"
+            )]
+        );
+        system.dnf_succeeds = false;
+        assert!(matches!(run(&system), Err(DownloadError::Failed(_))));
     }
 
     #[test]

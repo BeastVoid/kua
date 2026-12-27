@@ -5,7 +5,7 @@
 
 use std::process::ExitCode;
 
-use kua_backends::HelperClient;
+use kua_backends::{Canceller, HelperClient};
 use kua_core::protocol::{Action, Message};
 
 fn main() -> ExitCode {
@@ -23,7 +23,7 @@ fn main() -> ExitCode {
     let mut show = |message: &Message| println!("  {message}");
     let outcome = match mode.as_str() {
         "check" => client.check(action, package, &mut show),
-        "run" => client.execute(action, package, &mut show),
+        "run" => client.execute(action, package, &Canceller::default(), &mut show),
         _ => {
             eprintln!("the mode must be check or run");
             return ExitCode::from(2);

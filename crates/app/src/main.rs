@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
-use kua_backends::{backend_for, is_root, Grub, HelperClient, Outcome};
+use kua_backends::{backend_for, is_root, Canceller, Grub, HelperClient, Outcome};
 use kua_core::protocol::{Action, Message};
 use kua_core::{Family, Problem, System, Unsupported};
 use slint::{ModelRc, VecModel};
@@ -198,10 +198,16 @@ fn show_review(window: &MainWindow, review: &Review) {
 /// Shows how a change ended, or why it could not start. The window only has short
 /// translated texts, so `output`, what the package manager printed, goes to a file.
 fn finish(window: &MainWindow, outcome: Outcome, mut output: Vec<String>) {
-    if let Outcome::Failed(reason) = &outcome {
-        output.push(format!("The change failed: {reason}"));
+    let failure = match &outcome {
+        Outcome::Failed(reason) => Some(format!("The change failed: {reason}")),
+        Outcome::DownloadFailed(reason) => Some(format!("The download failed: {reason}")),
+        _ => None,
+    };
+    if let Some(text) = &failure {
+        eprintln!("{text}");
+        output.push(text.clone());
     }
-    if matches!(outcome, Outcome::Done | Outcome::Failed(_)) {
+    if outcome == Outcome::Done || failure.is_some() {
         let path = output_path(|name| std::env::var(name).ok());
         let saved = path.filter(|path| match save_output(path, &output) {
             Ok(()) => true,
@@ -220,10 +226,9 @@ fn finish(window: &MainWindow, outcome: Outcome, mut output: Vec<String>) {
         Outcome::NotAuthorized => Ending::NotAuthorized,
         Outcome::Busy => Ending::Busy,
         Outcome::Missing => Ending::Missing,
-        Outcome::Failed(reason) => {
-            eprintln!("The change failed: {reason}");
-            Ending::Failed
-        }
+        Outcome::DownloadCancelled => Ending::DownloadCancelled,
+        Outcome::DownloadFailed(_) => Ending::DownloadFailed,
+        Outcome::Failed(_) => Ending::Failed,
         // The reasons were shown already, so only the end is left.
         Outcome::Refused => Ending::Failed,
     };
@@ -260,6 +265,19 @@ fn start_check(window: &MainWindow, pending: Pending, version: String) {
 /// Makes the change, as the helper asks for a password and can take minutes.
 fn start_change(window: &MainWindow, pending: Pending) {
     window.set_progress_line("".into());
+    window.set_downloading(false);
+    window.set_cancelling(false);
+    let canceller = Canceller::default();
+    window.on_cancel_download({
+        let canceller = canceller.clone();
+        let window = window.as_weak();
+        move || {
+            canceller.cancel();
+            if let Some(window) = window.upgrade() {
+                window.set_cancelling(true);
+            }
+        }
+    });
     window.set_step(Step::Running);
 
     let window = window.as_weak();
@@ -267,9 +285,18 @@ fn start_change(window: &MainWindow, pending: Pending) {
         let mut review = Review::default();
         let mut output = Vec::new();
         let progress = window.clone();
-        let outcome =
-            HelperClient::default().execute(pending.action, &pending.package, &mut |message| {
+        let outcome = HelperClient::default().execute(
+            pending.action,
+            &pending.package,
+            &canceller,
+            &mut |message| {
                 review.add(message);
+                let downloading = *message == Message::Downloading;
+                if downloading || *message == Message::Installing {
+                    let _ = progress.upgrade_in_event_loop(move |window| {
+                        window.set_downloading(downloading);
+                    });
+                }
                 let Message::Log(text) = message else {
                     return;
                 };
@@ -280,7 +307,8 @@ fn start_change(window: &MainWindow, pending: Pending) {
                         window.set_progress_line(line.into());
                     });
                 }
-            });
+            },
+        );
         let _ = window.upgrade_in_event_loop(move |window| match outcome {
             // The checks ran again as root and stopped it.
             Outcome::Refused => {

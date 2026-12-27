@@ -143,6 +143,24 @@ msgstr "¿Eliminar este kernel?"
 msgid "This change is blocked"
 msgstr "Este cambio está bloqueado"
 
+msgid "Downloading..."
+msgstr "Descargando..."
+
+msgid "Cancelling..."
+msgstr "Cancelando..."
+
+msgid "Nothing is changed until everything is downloaded."
+msgstr "No se cambia nada hasta que todo esté descargado."
+
+msgid "The download failed"
+msgstr "La descarga falló"
+
+msgid "The download was cancelled. Nothing was changed."
+msgstr "Se canceló la descarga. No se cambió nada."
+
+msgid "Nothing was changed. Check the connection and try again. If it fails again, update the system first."
+msgstr "No se cambió nada. Revisa la conexión y prueba otra vez. Si vuelve a fallar, actualiza antes el sistema."
+
 msgid "Installing..."
 msgstr "Instalando..."
 

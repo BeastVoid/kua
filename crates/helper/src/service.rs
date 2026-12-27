@@ -7,10 +7,20 @@ use kua_core::{
     check, Backend, BackendError, Facts, InstallSize, Kernel, Operation, Problem, Report,
 };
 
+use kua_backends::DownloadError;
+
 use crate::request::{Mode, Request};
 
 /// Makes the changes. Called only after the safety checks allowed them.
 pub trait Executor {
+    /// Downloads what the installation of `kernel` needs. It changes nothing, so it can be
+    /// cancelled.
+    fn download(
+        &self,
+        kernel: &Kernel,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<(), DownloadError>;
+
     /// `progress` gets what the package manager prints, line by line, as it prints it.
     fn run(
         &self,
@@ -44,6 +54,17 @@ pub struct Logged<'a> {
 }
 
 impl Executor for Logged<'_> {
+    fn download(
+        &self,
+        kernel: &Kernel,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<(), DownloadError> {
+        (self.record)(&format!("download {}", kernel.package)).map_err(|error| {
+            DownloadError::NotStarted(format!("could not write the log: {error}"))
+        })?;
+        self.inner.download(kernel, progress)
+    }
+
     fn run(
         &self,
         action: Action,
@@ -167,6 +188,29 @@ pub fn handle(request: &Request, services: &Services, out: &mut dyn Write) -> i3
         return exit::OK;
     }
 
+    if request.action == Action::Install {
+        say(out, &Message::Downloading);
+        let mut progress = |line: &str| say(out, &Message::Log(line.to_string()));
+        match services
+            .executor
+            .download(&evaluation.kernel, &mut progress)
+        {
+            Ok(()) => say(out, &Message::Installing),
+            Err(DownloadError::Cancelled) => {
+                say(out, &Message::Failed("it was cancelled".to_string()));
+                return exit::CANCELLED;
+            }
+            Err(DownloadError::Failed(reason)) => {
+                say(out, &Message::Failed(reason));
+                return exit::DOWNLOAD_FAILED;
+            }
+            Err(DownloadError::NotStarted(reason)) => {
+                say(out, &Message::Failed(reason));
+                return exit::FAILED;
+            }
+        }
+    }
+
     let mut progress = |line: &str| say(out, &Message::Log(line.to_string()));
     match services
         .executor
@@ -274,9 +318,21 @@ mod tests {
     struct Recorder {
         done: RefCell<Vec<String>>,
         fail: bool,
+        download_error: Option<DownloadError>,
     }
 
     impl Executor for Recorder {
+        fn download(
+            &self,
+            kernel: &Kernel,
+            _progress: &mut dyn FnMut(&str),
+        ) -> Result<(), DownloadError> {
+            self.done
+                .borrow_mut()
+                .push(format!("download {}", kernel.package));
+            self.download_error.clone().map_or(Ok(()), Err)
+        }
+
         fn run(
             &self,
             action: Action,
@@ -351,10 +407,13 @@ mod tests {
         let request = request(Mode::Execute, Action::Install, "7.3.0-16-generic");
         let (code, lines) = run(&request, &recorder, facts(&[RUNNING]));
         assert_eq!(code, exit::OK);
-        assert_eq!(lines, ["result ok"]);
+        assert_eq!(lines, ["downloading", "installing", "result ok"]);
         assert_eq!(
             *recorder.done.borrow(),
-            ["install linux-image-7.3.0-16-generic"]
+            [
+                "download linux-image-7.3.0-16-generic",
+                "install linux-image-7.3.0-16-generic"
+            ]
         );
     }
 
@@ -468,7 +527,13 @@ mod tests {
         assert_eq!(code, exit::OK);
         assert_eq!(
             lines,
-            ["warn other-flavour", "warn not-in-boot-menu", "result ok"]
+            [
+                "warn other-flavour",
+                "downloading",
+                "installing",
+                "warn not-in-boot-menu",
+                "result ok"
+            ]
         );
         // It is not known before the change, nor after one that failed.
         let failing = Recorder {
@@ -501,6 +566,40 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_installed_without_the_download() {
+        let failed = DownloadError::Failed("no network".to_string());
+        for (error, code, reason) in [
+            (
+                DownloadError::Cancelled,
+                exit::CANCELLED,
+                "it was cancelled",
+            ),
+            (failed, exit::DOWNLOAD_FAILED, "no network"),
+            (
+                DownloadError::NotStarted("no space".to_string()),
+                exit::FAILED,
+                "no space",
+            ),
+        ] {
+            let recorder = Recorder {
+                download_error: Some(error),
+                ..Recorder::default()
+            };
+            let request = request(Mode::Execute, Action::Install, "7.3.0-16-generic");
+            let (found, lines) = run(&request, &recorder, facts(&[RUNNING]));
+            assert_eq!(found, code);
+            assert_eq!(
+                lines,
+                ["downloading".to_string(), format!("result failed {reason}")]
+            );
+            assert_eq!(
+                *recorder.done.borrow(),
+                ["download linux-image-7.3.0-16-generic"]
+            );
+        }
+    }
+
+    #[test]
     fn reports_a_failed_change() {
         let recorder = Recorder {
             fail: true,
@@ -509,7 +608,10 @@ mod tests {
         let request = request(Mode::Execute, Action::Install, "7.3.0-16-generic");
         let (code, lines) = run(&request, &recorder, facts(&[RUNNING]));
         assert_eq!(code, exit::FAILED);
-        assert_eq!(lines, ["result failed apt-get failed"]);
+        assert_eq!(
+            lines,
+            ["downloading", "installing", "result failed apt-get failed"]
+        );
     }
 
     /// Runs a request against a backend that says an installation takes `size`, and upgrades
@@ -595,6 +697,15 @@ mod tests {
     struct Chatty;
 
     impl Executor for Chatty {
+        fn download(
+            &self,
+            _kernel: &Kernel,
+            progress: &mut dyn FnMut(&str),
+        ) -> Result<(), DownloadError> {
+            progress("Get:1 linux-image-7.3.0-16-generic");
+            Ok(())
+        }
+
         fn run(
             &self,
             _action: Action,
@@ -616,6 +727,9 @@ mod tests {
         assert_eq!(
             lines,
             [
+                "downloading",
+                "log Get:1 linux-image-7.3.0-16-generic",
+                "installing",
                 "log Setting up linux-image-7.3.0-16-generic ...",
                 "log done result ok",
                 "result ok"
@@ -632,6 +746,11 @@ mod tests {
         };
         struct Checks<'a>(&'a RefCell<bool>);
         impl Executor for Checks<'_> {
+            fn download(&self, _: &Kernel, _: &mut dyn FnMut(&str)) -> Result<(), DownloadError> {
+                // The next step needs a line of its own.
+                assert!(self.0.replace(false), "the log line was not written yet");
+                Ok(())
+            }
             fn run(&self, _: Action, _: &Kernel, _: &mut dyn FnMut(&str)) -> Result<(), String> {
                 assert!(*self.0.borrow(), "the log line was not written yet");
                 Ok(())
@@ -650,11 +769,9 @@ mod tests {
     #[test]
     fn writes_the_log_before_the_change() {
         let recorder = Recorder::default();
-        let lines = RefCell::new(Vec::new());
+        // In one list with what is done, to see the order.
         let record = |text: &str| -> io::Result<()> {
-            // The change has not happened when the line is written.
-            assert!(recorder.done.borrow().is_empty());
-            lines.borrow_mut().push(text.to_string());
+            recorder.done.borrow_mut().push(format!("log: {text}"));
             Ok(())
         };
         let logged = Logged {
@@ -665,10 +782,14 @@ mod tests {
         let (code, _) = run(&request, &logged, facts(&[RUNNING]));
         assert_eq!(code, exit::OK);
         assert_eq!(
-            *lines.borrow(),
-            ["start install linux-image-7.3.0-16-generic"]
+            *recorder.done.borrow(),
+            [
+                "log: download linux-image-7.3.0-16-generic",
+                "download linux-image-7.3.0-16-generic",
+                "log: start install linux-image-7.3.0-16-generic",
+                "install linux-image-7.3.0-16-generic"
+            ]
         );
-        assert_eq!(recorder.done.borrow().len(), 1);
     }
 
     #[test]
@@ -682,7 +803,13 @@ mod tests {
         let request = request(Mode::Execute, Action::Install, "7.3.0-16-generic");
         let (code, lines) = run(&request, &logged, facts(&[RUNNING]));
         assert_eq!(code, exit::FAILED);
-        assert_eq!(lines, ["result failed could not write the log: disk full"]);
+        assert_eq!(
+            lines,
+            [
+                "downloading",
+                "result failed could not write the log: disk full"
+            ]
+        );
         assert!(recorder.done.borrow().is_empty());
     }
 
