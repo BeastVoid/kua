@@ -16,7 +16,7 @@
 #
 # `change` and what follows need the build of `check`. `change` and `reboot` work with `apt`,
 # `dnf5` and `pacman`. With `pacman`, `reboot` takes no release: choose it in the boot menu by
-# hand, as Limine cannot start a kernel only once without UEFI. The window needs `apt`, and
+# hand, as Limine cannot start a kernel only once without UEFI. The window needs
 # xvfb, xdotool, imagemagick and policykit-1-gnome or mate-polkit in the machine.
 #
 # `change`, `reboot`, `start`, `password` and `clean` ask for the password of the user, or read it
@@ -260,8 +260,9 @@ restart() {
 
 start() {
     local agent=/usr/lib/policykit-1-gnome/polkit-gnome-authentication-agent-1
-    # Debian 13 only has the one of MATE.
+    # Debian 13 and Arch only have the one of MATE.
     [ -x "$agent" ] || agent=/usr/libexec/polkit-mate-authentication-agent-1
+    [ -x "$agent" ] || agent=/usr/lib/mate-polkit/polkit-mate-authentication-agent-1
     [ -x "$agent" ] || fail "install policykit-1-gnome or mate-polkit"
     stop
     become_root

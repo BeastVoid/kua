@@ -18,6 +18,7 @@ mod pacman_change;
 
 pub use apt::AptBackend;
 pub use apt_change::{AptChanger, DOWNLOADS};
+pub use boot_menu::can_update_menu;
 pub use command::{CommandOutput, CommandRunner, SystemRunner};
 pub use dnf::DnfBackend;
 pub use dnf_change::DnfChanger;

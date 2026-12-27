@@ -198,6 +198,8 @@ pub enum Problem {
     OtherDefault,
     /// Blocks: GRUB does not start this system, or the kernel is not in its menu.
     NotInBootMenu,
+    /// Warns: the boot menu still has a kernel that was removed, and may try to start it.
+    StillInBootMenu,
     /// Blocks: GRUB cannot write to its disk, so a kernel for one start would stay.
     OnceWouldStay,
 }

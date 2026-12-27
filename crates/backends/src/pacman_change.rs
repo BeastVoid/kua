@@ -3,9 +3,10 @@
 
 use std::path::Path;
 
+use kua_core::protocol::Action;
 use kua_core::{Backend, Kernel, Problem};
 
-use crate::boot_menu::is_in_menu;
+use crate::boot_menu::{is_in_menu, update_menu};
 use crate::disk::boot_files;
 use crate::download::{download, DownloadError};
 use crate::pacman::{arguments, PacmanBackend, PACMAN};
@@ -81,15 +82,30 @@ impl<R: CommandRunner> PacmanChanger<R> {
         self.require_state(&kernel.package, false)
     }
 
-    /// A warning if the boot menu lacks a kernel that was installed. On Arch the user may
-    /// have to update the menu by hand. Nothing is said if it cannot be known.
-    pub fn boot_warning(&self, kernel: &Kernel) -> Option<Problem> {
+    /// A warning if the boot menu lacks a kernel that was installed, or still has one that was
+    /// removed. GRUB can start that one by default, and stops with an error. On Arch the user
+    /// may have to update the menu. Nothing is said if it cannot be known.
+    pub fn boot_warning(&self, action: Action, kernel: &Kernel) -> Option<Problem> {
         let on_disk = self.backend.on_disk();
         let mut names = vec![kernel.package.as_str()];
         let own = on_disk.iter().filter(|(_, name)| *name == kernel.package);
         names.extend(own.map(|(release, _)| release.as_str()));
-        let missing = is_in_menu(&self.backend.root, &names) == Some(false);
-        missing.then_some(Problem::NotInBootMenu)
+        match (action, is_in_menu(&self.backend.root, &names)?) {
+            (Action::Install, false) => Some(Problem::NotInBootMenu),
+            (Action::Remove, true) => Some(Problem::StillInBootMenu),
+            _ => None,
+        }
+    }
+
+    /// Makes the menu of GRUB again, see [`update_menu`].
+    pub fn update_menu(&self, progress: &mut dyn FnMut(&str)) -> Result<(), String> {
+        let installed = self.backend.installed().map_err(|e| e.to_string())?;
+        update_menu(
+            &self.backend.runner,
+            &self.backend.root,
+            &installed,
+            progress,
+        )
     }
 
     /// Another `pacman` that is running is an error at once, and nothing is changed. The
@@ -367,18 +383,25 @@ mod tests {
     fn warns_if_the_kernel_is_not_in_the_boot_menu() {
         let root = root("menu");
         let system = FakeSystem::new("", [true, true]);
-        let warning =
-            || PacmanChanger::new(&system, RUNNING, &root.0).boot_warning(&kernel_of(NEW));
+        let after = |action| {
+            PacmanChanger::new(&system, RUNNING, &root.0).boot_warning(action, &kernel_of(NEW))
+        };
+        let warning = || after(Action::Install);
+        assert_eq!(after(Action::Remove), None);
         assert_eq!(warning(), None, "no known boot loader");
         root.write(
             "boot/grub/grub.cfg",
             "linux /boot/vmlinuz-linux-cachyos rw\n",
         );
         assert_eq!(warning(), Some(Problem::NotInBootMenu));
+        assert_eq!(after(Action::Remove), None);
         root.write(
             "boot/grub/grub.cfg",
             &format!("linux /boot/vmlinuz-{NEW} rw\n"),
         );
         assert_eq!(warning(), None);
+        // After a removal it is the other way round.
+        assert_eq!(after(Action::Remove), Some(Problem::StillInBootMenu));
+        assert_eq!(after(Action::UpdateMenu), None);
     }
 }

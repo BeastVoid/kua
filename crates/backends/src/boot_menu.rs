@@ -1,9 +1,18 @@
-//! Whether the menu of the boot loader has a kernel. Only reads.
+//! Whether the menu of the boot loader has a kernel, and a new menu for GRUB on Arch, which
+//! does not update it by itself.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use kua_core::Kernel;
+
 use crate::grub::loader_name;
+use crate::CommandRunner;
+
+const GRUB_MENU: &str = "boot/grub/grub.cfg";
+// An absolute path, so that `PATH` cannot replace the program.
+const GRUB_MKCONFIG: &str = "/usr/bin/grub-mkconfig";
+const ENV: &str = "/usr/bin/env";
 
 /// Where the partition that UEFI starts from can be mounted. `/boot` is also the place of
 /// the kernels without one.
@@ -33,7 +42,7 @@ const KEYS: [&str; 8] = [
 /// if it is not sure which boot loader starts the system, or its menu was not found.
 pub(crate) fn is_in_menu(root: &Path, names: &[&str]) -> Option<bool> {
     let limine = limine_files(root);
-    let grub: Vec<PathBuf> = [root.join("boot/grub/grub.cfg")]
+    let grub: Vec<PathBuf> = [root.join(GRUB_MENU)]
         .into_iter()
         .filter(|file| file.exists())
         .collect();
@@ -62,8 +71,103 @@ pub(crate) fn is_in_menu(root: &Path, names: &[&str]) -> Option<bool> {
     for file in files {
         images.extend(images_in(&fs::read_to_string(file).ok()?));
     }
+    Some(has_one(&images, names))
+}
+
+fn has_one(images: &[String], names: &[&str]) -> bool {
     let is_one = |image: &String| names.iter().any(|name| is_image_of(image, name));
-    Some(images.iter().any(is_one))
+    images.iter().any(is_one)
+}
+
+/// Whether [`update_menu`] is for this system: GRUB starts it, as far as can be known. Needs
+/// no root.
+pub fn can_update_menu(root: &Path) -> bool {
+    let is_grub = match loader_name(root) {
+        Some(name) => name.to_lowercase().contains("grub"),
+        None => limine_files(root).is_empty(),
+    };
+    let program = root.join(GRUB_MKCONFIG.trim_start_matches('/'));
+    is_grub && root.join(GRUB_MENU).exists() && program.exists()
+}
+
+/// Makes the menu of GRUB again. The new one is made in another file, and only takes the place
+/// of the old one if it has every kernel of `installed`. The old one is kept next to it, as
+/// people can change it by hand.
+pub(crate) fn update_menu(
+    runner: &dyn CommandRunner,
+    root: &Path,
+    installed: &[Kernel],
+    progress: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    if !can_update_menu(root) {
+        return Err("GRUB does not start this system".to_string());
+    }
+    // It can be a link.
+    let menu = fs::canonicalize(root.join(GRUB_MENU)).map_err(|error| error.to_string())?;
+    let new = menu.with_extension("cfg.kua-new");
+    let language = language(root);
+    let result = make_menu(runner, &language, &menu, &new, installed, progress);
+    if result.is_err() {
+        // `grub-mkconfig` writes to a file of its own first, and leaves it if it fails.
+        for file in [&new, &menu.with_extension("cfg.kua-new.new")] {
+            let _ = fs::remove_file(file);
+        }
+    }
+    result
+}
+
+/// The language of the system, as `LANG=es_ES.UTF-8`. The menu is written in it.
+fn language(root: &Path) -> String {
+    let text = fs::read_to_string(root.join("etc/locale.conf")).unwrap_or_default();
+    let is_plain = |name: &&str| {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_.-@".contains(c))
+    };
+    let name = text
+        .lines()
+        .find_map(|line| line.strip_prefix("LANG="))
+        .map(|name| name.trim().trim_matches('"'))
+        .filter(is_plain)
+        .unwrap_or("C");
+    format!("LANG={name}")
+}
+
+fn make_menu(
+    runner: &dyn CommandRunner,
+    language: &str,
+    menu: &Path,
+    new: &Path,
+    installed: &[Kernel],
+    progress: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    // Every command runs in English, as KUA reads what it prints, but not this one.
+    let new_path = new.to_string_lossy();
+    let args = ["--unset=LC_ALL", language, GRUB_MKCONFIG, "-o", &new_path];
+    match runner.run_streaming(ENV, &args, progress) {
+        Ok(true) => {}
+        Ok(false) => return Err("grub-mkconfig failed, so the menu did not change".to_string()),
+        Err(error) => return Err(error.to_string()),
+    }
+    // It can end well with a menu that has no kernels.
+    let text =
+        fs::read_to_string(new).map_err(|error| format!("could not read the new menu: {error}"))?;
+    let images = images_in(&text);
+    let missing = |kernel: &&Kernel| !has_one(&images, &[&kernel.package]);
+    if let Some(kernel) = installed.iter().find(missing) {
+        return Err(format!(
+            "the new menu lacks {}, so the old one stays",
+            kernel.package
+        ));
+    }
+    let replace = || {
+        fs::set_permissions(new, fs::metadata(menu)?.permissions())?;
+        fs::File::options().append(true).open(new)?.sync_all()?;
+        fs::copy(menu, menu.with_extension("cfg.kua-old"))?;
+        fs::rename(new, menu)
+    };
+    replace().map_err(|error: std::io::Error| format!("could not replace the menu: {error}"))
 }
 
 fn limine_files(root: &Path) -> Vec<PathBuf> {
@@ -115,8 +219,11 @@ fn is_image_of(image: &str, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use kua_core::{BackendError, KernelVersion};
+
     use crate::grub::LOADER;
     use crate::pacman::tests::FakeRoot;
+    use crate::CommandOutput;
 
     use super::*;
 
@@ -206,6 +313,84 @@ timeout: 5
         }
         for name in ["linux-rt", "linux", "7.3.11-arch1-2"] {
             assert_eq!(is_in_menu(&root.0, &[name]), Some(false), "{name}");
+        }
+    }
+
+    /// A `grub-mkconfig` that writes this text, or fails.
+    struct Mkconfig(Option<&'static str>);
+
+    impl CommandRunner for Mkconfig {
+        fn run(&self, program: &str, args: &[&str]) -> Result<CommandOutput, BackendError> {
+            assert_eq!(program, ENV);
+            let expected = ["--unset=LC_ALL", "LANG=es_ES.UTF-8", GRUB_MKCONFIG, "-o"];
+            assert_eq!(args[..4], expected);
+            // The real one can leave a file when it fails.
+            fs::write(args[4], self.0.unwrap_or("half")).unwrap();
+            if self.0.is_none() {
+                fs::write(format!("{}.new", args[4]), "half").unwrap();
+            }
+            Ok(CommandOutput {
+                success: self.0.is_some(),
+                ..CommandOutput::default()
+            })
+        }
+    }
+
+    #[test]
+    fn only_a_good_menu_takes_the_place_of_the_old_one() {
+        let old = "linux /boot/vmlinuz-linux\nlinux /boot/vmlinuz-linux-zen\n";
+        let root = root(
+            "update",
+            &[
+                ("boot/grub/grub.cfg", old),
+                ("usr/bin/grub-mkconfig", ""),
+                ("etc/locale.conf", "LC_TIME=C\nLANG=\"es_ES.UTF-8\"\n"),
+            ],
+        );
+        let folder = root.0.join("boot/grub");
+        let read = |name: &str| fs::read_to_string(folder.join(name)).ok();
+        let installed = ["linux", "linux-lts"].map(|package| Kernel {
+            package: package.to_string(),
+            version: KernelVersion::parse("7.3.11-1").unwrap(),
+        });
+        let update = |text| update_menu(&Mkconfig(text), &root.0, &installed, &mut |_| {});
+
+        // It failed, or lacks a kernel.
+        for (text, reason) in [
+            (None, "grub-mkconfig failed"),
+            (Some("linux /boot/vmlinuz-linux\n"), "lacks linux-lts"),
+        ] {
+            let error = update(text).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+            assert_eq!(read("grub.cfg").as_deref(), Some(old));
+            assert_eq!(read("grub.cfg.kua-new"), None);
+            assert_eq!(read("grub.cfg.kua-new.new"), None);
+            assert_eq!(read("grub.cfg.kua-old"), None);
+        }
+
+        let good = "linux /boot/vmlinuz-linux\nlinux /boot/vmlinuz-linux-lts\n";
+        assert_eq!(update(Some(good)), Ok(()));
+        assert_eq!(read("grub.cfg").as_deref(), Some(good));
+        assert_eq!(read("grub.cfg.kua-old").as_deref(), Some(old));
+        assert_eq!(read("grub.cfg.kua-new"), None);
+
+        // Another boot loader, or maybe.
+        root.write("boot/limine.conf", "");
+        assert!(!can_update_menu(&root.0));
+        assert!(update(Some(good)).is_err());
+        set_loader(&root, "GRUB 2.16");
+        assert!(can_update_menu(&root.0));
+        set_loader(&root, "Limine 12");
+        assert!(!can_update_menu(&root.0));
+    }
+
+    #[test]
+    fn an_odd_language_is_not_used() {
+        let root = root("language", &[]);
+        assert_eq!(language(&root.0), "LANG=C");
+        for text in ["LANG=", "LANG=a b", "LANG=$(reboot)", "LANG=es/../x"] {
+            root.write("etc/locale.conf", text);
+            assert_eq!(language(&root.0), "LANG=C", "{text}");
         }
     }
 
