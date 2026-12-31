@@ -7,7 +7,8 @@ use kua_core::Kernel;
 
 use crate::disk::boot_files;
 use crate::dnf::{
-    release_of, simulate_install, to_install, to_remove, DNF, INSTALL_OPTIONS, REMOVE_OPTION, RPM,
+    download_moved, forget_unfinished, release_of, removal_args, simulate_install, to_install,
+    to_remove, to_remove_only, DNF, INSTALL_OPTIONS, RPM,
 };
 use crate::download::{download, DownloadError};
 use crate::{CommandRunner, SystemRunner};
@@ -47,7 +48,11 @@ impl<R: CommandRunner> DnfChanger<R> {
         args.extend(INSTALL_OPTIONS);
         args.push("--");
         args.extend(packages.iter().map(String::as_str));
-        download(&self.runner, DNF, &args, progress)
+        let result = download(&self.runner, DNF, &args, progress);
+        if result.is_err() {
+            forget_unfinished(&self.runner);
+        }
+        result
     }
 
     /// Installs the kernel with what it depends on, and with the packages that the running
@@ -62,7 +67,9 @@ impl<R: CommandRunner> DnfChanger<R> {
 
         let mut args = vec!["install", "-y", "--setopt=cacheonly=all"];
         args.extend(INSTALL_OPTIONS);
-        self.run(args, &packages, progress)?;
+        args.push("--");
+        args.extend(packages.iter().map(String::as_str));
+        self.run(&args, progress)?;
         self.require_state(&kernel.package, true)?;
         self.require_boot_files(&kernel.package)
     }
@@ -74,9 +81,15 @@ impl<R: CommandRunner> DnfChanger<R> {
     /// removal from waiting too, if one starts right between both. `dnf5` itself never
     /// removes the running kernel.
     pub fn remove(&self, kernel: &Kernel, progress: &mut dyn FnMut(&str)) -> Result<(), String> {
-        let removal = to_remove(&self.runner, kernel).map_err(|e| e.to_string())?;
+        let mut removal = to_remove(&self.runner, kernel).map_err(|e| e.to_string())?;
         if !removal.own.contains(&kernel.package) {
             return Err("that kernel is not installed".to_string());
+        }
+        if let Some(package) = removal.moved.as_deref() {
+            // The kernel can go without it, if nothing needs what goes with it.
+            if !download_moved(&self.runner, &removal.own, package) {
+                removal = to_remove_only(&self.runner, removal.own).map_err(|e| e.to_string())?;
+            }
         }
         if !removal.others.is_empty() {
             return Err(format!(
@@ -85,20 +98,18 @@ impl<R: CommandRunner> DnfChanger<R> {
             ));
         }
 
-        self.run(vec!["remove", "-y", REMOVE_OPTION], &removal.own, progress)?;
+        // Everything is there, so it does not depend on the network.
+        let options: &[&str] = match removal.moved {
+            Some(_) => &["-y", "--setopt=cacheonly=all"],
+            None => &["-y"],
+        };
+        let args = removal_args(options, &removal.own, removal.moved.as_deref());
+        self.run(&args, progress)?;
         self.require_state(&kernel.package, false)
     }
 
-    /// The packages come after `--`, so that no name can be an option.
-    fn run<'a>(
-        &self,
-        mut args: Vec<&'a str>,
-        packages: &'a [String],
-        progress: &mut dyn FnMut(&str),
-    ) -> Result<(), String> {
-        args.push("--");
-        args.extend(packages.iter().map(String::as_str));
-        match self.runner.run_streaming(DNF, &args, progress) {
+    fn run(&self, args: &[&str], progress: &mut dyn FnMut(&str)) -> Result<(), String> {
+        match self.runner.run_streaming(DNF, args, progress) {
             Ok(true) => Ok(()),
             Ok(false) => Err("dnf5 failed".to_string()),
             Err(error) => Err(error.to_string()),
@@ -165,6 +176,9 @@ mod tests {
     struct FakeSystem {
         /// The changes that a simulation shows.
         simulation: String,
+        /// The same, if another kernel gets the package that all share.
+        moving: String,
+        move_downloads: bool,
         /// Whether the real `dnf5` succeeds.
         dnf_succeeds: bool,
         /// Whether the kernel is installed after the change.
@@ -176,6 +190,8 @@ mod tests {
         fn new(simulation: &str, installed_after: bool) -> Self {
             Self {
                 simulation: format!("{simulation}\nTransaction Summary:\n"),
+                moving: String::new(),
+                move_downloads: true,
                 dnf_succeeds: true,
                 installed_after,
                 calls: RefCell::default(),
@@ -199,10 +215,19 @@ mod tests {
             let (success, stdout) = match (name, args[0]) {
                 ("rpm", "-qa") => {
                     let kinds = ["kernel-core", "kernel-modules", "kernel-tools"];
-                    let lines = kinds.map(|kind| format!("{kind}-{RUNNING}\n{kind}-{NEW}\n"));
-                    (true, lines.concat())
+                    let mut lines = kinds
+                        .map(|kind| format!("{kind}-{RUNNING}\n{kind}-{NEW}\n"))
+                        .concat();
+                    if !self.moving.is_empty() {
+                        lines += &format!("kernel-devel-{RUNNING}\nkernel-devel-matched-{NEW}\n");
+                    }
+                    (true, lines)
                 }
                 ("rpm", "-q") => (self.installed_after, String::new()),
+                ("timeout", _) if args.contains(&"--downloadonly") => {
+                    (self.move_downloads, String::new())
+                }
+                ("timeout", _) => (false, self.moving.clone()),
                 ("dnf5", "repoquery") => (true, format!("kernel-modules-{NEW}\n")),
                 ("dnf5", _) if args.contains(&"--assumeno") => (false, self.simulation.clone()),
                 ("dnf5", _) => (self.dnf_succeeds, "Running transaction\n".to_string()),
@@ -331,6 +356,50 @@ mod tests {
             calls[1]
         );
         assert!(calls[2].starts_with("dnf5 remove -y "), "{}", calls[2]);
+    }
+
+    #[test]
+    fn a_removal_moves_the_package_that_all_kernels_share() {
+        let needed = format!("{REMOVAL} akmods noarch 0:1-1 updates 1 B\n");
+        let mut system = FakeSystem::new(&needed, false);
+        system.moving = format!(
+            "{REMOVAL}Downgrading:\n kernel-devel-matched x86_64 0:7.2.11-300.fc45 updates 1 B\n\
+             Transaction Summary:\n"
+        );
+        changer(&system).remove(&kernel(NEW), &mut |_| {}).unwrap();
+        assert_eq!(
+            system.real_calls(),
+            [
+                "timeout --signal=INT --kill-after=5 60 /usr/bin/dnf5 do --downloadonly -y \
+                 --setopt=cacheonly=metadata",
+                "dnf5 do -y --setopt=cacheonly=all",
+            ]
+            .map(|start| format!(
+                "{start} --setopt=clean_requirements_on_remove=0 \
+                 --setopt=installonly_limit=0 --action=remove kernel-core-{NEW} \
+                 kernel-modules-{NEW} --action=install kernel-devel-matched-{RUNNING}"
+            ))
+        );
+    }
+
+    #[test]
+    fn a_removal_works_without_the_shared_package() {
+        // It is offered, but cannot be downloaded.
+        let mut system = FakeSystem::new(REMOVAL, false);
+        system.moving = format!("{REMOVAL}Transaction Summary:\n");
+        system.move_downloads = false;
+        changer(&system).remove(&kernel(NEW), &mut |_| {}).unwrap();
+        let calls = system.real_calls();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].contains(" do --downloadonly "), "{calls:?}");
+        assert!(calls[1].starts_with("dnf5 remove -y "), "{calls:?}");
+        // And not if something needs it.
+        system.simulation =
+            format!("{REMOVAL} akmods noarch 0:1-1 updates 1 B\n\nTransaction Summary:\n");
+        system.calls.borrow_mut().clear();
+        let error = changer(&system).remove(&kernel(NEW), &mut |_| {});
+        assert!(error.unwrap_err().contains("akmods"));
+        assert_eq!(system.real_calls().len(), 1);
     }
 
     #[test]

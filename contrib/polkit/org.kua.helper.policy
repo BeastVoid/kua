@@ -16,6 +16,5 @@
     </defaults>
     <!-- The helper must be owned by root, as it runs with its permissions. -->
     <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/kua/kua-helper</annotate>
-    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
   </action>
 </policyconfig>

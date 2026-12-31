@@ -13,6 +13,7 @@ mod download;
 mod facts;
 mod grub;
 mod helper_client;
+mod language;
 mod pacman;
 mod pacman_change;
 
@@ -29,14 +30,17 @@ pub use helper_client::{Canceller, HelperClient, Outcome};
 pub use pacman::PacmanBackend;
 pub use pacman_change::PacmanChanger;
 
+use std::path::Path;
+
 use kua_core::{Backend, Family};
 
-/// The backend of a package manager. `None` if KUA cannot use it, or its version, yet.
-pub fn backend_for(family: Family) -> Option<Box<dyn Backend + Send + Sync>> {
+/// The backend of a package manager, which runs its commands with `runner`. `None` if KUA cannot
+/// use it, or its version, yet.
+pub fn backend_for(family: Family, runner: SystemRunner) -> Option<Box<dyn Backend + Send + Sync>> {
     match family {
-        Family::Apt => Some(Box::new(AptBackend::<SystemRunner>::default())),
-        Family::Dnf if dnf::is_dnf5() => Some(Box::new(DnfBackend::default())),
+        Family::Apt => Some(Box::new(AptBackend::new(runner))),
+        Family::Dnf if dnf::is_dnf5() => Some(Box::new(DnfBackend::for_system(runner))),
         Family::Dnf => None,
-        Family::Pacman => Some(Box::new(PacmanBackend::default())),
+        Family::Pacman => Some(Box::new(PacmanBackend::new(runner, Path::new("/")))),
     }
 }

@@ -28,12 +28,6 @@ pub struct PacmanBackend<R = SystemRunner> {
     pub(crate) root: PathBuf,
 }
 
-impl Default for PacmanBackend {
-    fn default() -> Self {
-        Self::new(SystemRunner::default(), Path::new("/"))
-    }
-}
-
 /// What a removal takes.
 pub(crate) struct Removal {
     /// The kernel and the packages that belong only to it.

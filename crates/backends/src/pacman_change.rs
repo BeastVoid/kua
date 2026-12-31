@@ -9,6 +9,7 @@ use kua_core::{Backend, Kernel, Problem};
 use crate::boot_menu::{is_in_menu, update_menu};
 use crate::disk::boot_files;
 use crate::download::{download, DownloadError};
+use crate::language::{in_language, system_language, ENV};
 use crate::pacman::{arguments, PacmanBackend, PACMAN};
 use crate::{CommandRunner, SystemRunner};
 
@@ -119,7 +120,10 @@ impl<R: CommandRunner> PacmanChanger<R> {
         let mut options = options.to_vec();
         options.extend(["--noconfirm", "--noprogressbar"]);
         let args = arguments(&options, packages);
-        match self.backend.runner.run_streaming(PACMAN, &args, progress) {
+        // Some distros write the boot menu after a change, and it must be in their language.
+        let language = system_language(&self.backend.root);
+        let args = in_language(&language, PACMAN, &args);
+        match self.backend.runner.run_streaming(ENV, &args, progress) {
             Ok(true) => Ok(()),
             Ok(false) => Err("pacman failed".to_string()),
             Err(error) => Err(error.to_string()),
@@ -172,6 +176,7 @@ mod tests {
 
     use kua_core::BackendError;
 
+    use crate::language::tests::real_command;
     use crate::pacman::tests::{kernel_of, output, FakeRoot};
     use crate::CommandOutput;
 
@@ -214,6 +219,7 @@ mod tests {
 
     impl CommandRunner for FakeSystem {
         fn run(&self, program: &str, args: &[&str]) -> Result<CommandOutput, BackendError> {
+            let (program, args) = real_command(program, args);
             assert_eq!(program, PACMAN);
             let changed = !self.real_calls().is_empty();
             self.calls.borrow_mut().push(args.join(" "));

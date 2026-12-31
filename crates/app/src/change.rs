@@ -50,14 +50,15 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
-/// Where the space is missing, as a path.
+/// Where the space is missing, as a path. Empty for both `/` and `/boot`, which needs a
+/// translation.
 pub fn place(mount: Mount) -> &'static str {
     match mount {
         Mount::Boot => "/boot",
         Mount::Usr => "/usr",
         Mount::Var => "/var",
         Mount::Root => "/",
-        Mount::BootAndRoot => "/ and /boot",
+        Mount::BootAndRoot => "",
     }
 }
 
@@ -80,9 +81,13 @@ pub fn without_amounts(line: &str) -> &str {
     }
 }
 
-/// Where the output of the last change goes: a folder of the user, as only root can read
+/// The files with the output of the last change, and with why the last check failed.
+pub const LAST_CHANGE: &str = "last-change.log";
+pub const LAST_CHECK: &str = "last-check.log";
+
+/// Where one of those files goes: a folder of the user, as only root can read
 /// the log of the helper.
-pub fn output_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+pub fn output_path(file: &str, variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     // The standard says to ignore a path that is not absolute.
     let folder = |name| {
         variable(name)
@@ -90,7 +95,7 @@ pub fn output_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf>
             .filter(|p| p.is_absolute())
     };
     let state = folder("XDG_STATE_HOME").or_else(|| Some(folder("HOME")?.join(".local/state")))?;
-    Some(state.join("kua").join("last-change.log"))
+    Some(state.join("kua").join(file))
 }
 
 /// Replaces the output of the change before.
@@ -108,7 +113,7 @@ mod tests {
     #[test]
     fn the_output_goes_to_a_folder_of_the_user() {
         let path = |state: &str, home: &str| {
-            output_path(|name| {
+            output_path(LAST_CHANGE, |name| {
                 let value = if name == "HOME" { home } else { state };
                 (!value.is_empty()).then(|| value.to_string())
             })
@@ -167,7 +172,7 @@ mod tests {
     #[test]
     fn names_the_places() {
         assert_eq!(place(Mount::Boot), "/boot");
-        assert_eq!(place(Mount::BootAndRoot), "/ and /boot");
+        assert_eq!(place(Mount::BootAndRoot), "");
     }
 
     #[test]

@@ -37,7 +37,7 @@ Virtual machines work.
 
 ## Download
 
-Get the latest stable version from the [GitHub Releases page](https://github.com/BeastVoid/kua/releases).
+Get the latest version from the [GitHub Releases page](https://github.com/BeastVoid/kua/releases).
 It works on x86_64 systems such as Ubuntu 22.04, Linux Mint 21, Debian 12, Fedora 45 and later
 versions.
 
@@ -178,11 +178,11 @@ headers). It is simulated first, and refused if `apt` would remove anything else
 `linux-image-generic` metapackage that depends on the newest kernel. Headers shared by several
 flavours stay, and `sudo apt autoremove` removes them when no kernel needs them. Before an
 installation, the helper asks `apt` for the download and disk sizes and checks the free space with
-them. A change goes on if you close KUA or press Ctrl+C in its terminal, as stopping it halfway can
-leave a kernel that does not start.
+them. Once a change starts, it goes on if you close KUA or press Ctrl+C in its terminal, as stopping it
+halfway can leave a kernel that does not start.
 
 An installation has two steps. First everything is downloaded, which changes nothing, so you can
-cancel it, and a connection that fails or stops does no harm. Then KUA installs what was downloaded,
+cancel it, and a connection that fails or stops does no harm. Closing KUA cancels it too. Then KUA installs what was downloaded,
 and that cannot be cancelled. The package manager checks the packages: `apt` with the hashes of its
 signed lists, `dnf` and `pacman` with the signature of each package. KUA never turns that off. A
 download without a connection can take minutes to give up, as `dnf` tries every mirror.
@@ -197,10 +197,11 @@ if it is an older one. `dnf` does not report a failed initramfs, so KUA checks t
 the new kernel are in `/boot`. A change also discards an update that waits for the next restart.
 
 On Nobara, KUA does not list or change the `kernel-eac` kernels, made for games with Easy
-Anti-Cheat. Nobara updates them, and can choose them to start by default. Nobara also has a single
-`kernel-devel-matched` package, which its `akmods` needs, so the kernel with that version cannot be
-removed, and KUA says that other packages need it. To remove that kernel, first move the package to
-another installed one: `sudo dnf install kernel-devel-matched-<version of the other kernel>`.
+Anti-Cheat. Nobara updates them, and can choose them to start by default.
+
+All the installed kernels share one `kernel-devel-matched` package, which brings the headers of each new
+kernel. When KUA removes the kernel of its version, it changes the package to the one of another
+installed kernel, which is a small download.
 
 With `pacman`, each flavour is one package, such as `linux-lts` or `linux-zen`, and only one version
 of it can be installed. So KUA installs flavours that you do not have yet, with the headers and
@@ -215,15 +216,17 @@ supports upgrading the whole system: do that with `sudo pacman -Syu`.
   with the new version, and does not remove it.
 - `pacman` does not report a failed initramfs or boot menu, so KUA checks the files of the kernel and
   the menu. With GRUB, Arch does not update the menu by itself, and it can still start a
-  kernel that you removed. KUA tells you after the change, and its "Update the boot menu" button
-  makes the menu again. Changes made by hand in that file are lost, and the old one is kept as
-  `/boot/grub/grub.cfg.kua-old`. To do it yourself: `sudo grub-mkconfig -o /boot/grub/grub.cfg`.
+  kernel that you removed. KUA tells you after the change, and its "Update the boot menu" button,
+  which is also below the installed kernels, makes the menu again. Changes made by hand in that file are
+  lost, and the menu that had them is kept as `/boot/grub/grub.cfg.kua-old`. To do it yourself:
+  `sudo grub-mkconfig -o /boot/grub/grub.cfg`.
 - Drivers that are not named after the kernel, such as `nvidia-open`, are not installed for the new
   one. Use the `-dkms` package of the driver, with the headers of each kernel.
 - If `pacman` was stopped halfway, it leaves the file `/var/lib/pacman/db.lck`, and every change
   fails. KUA never deletes it: do it yourself if no other `pacman` is running.
 
 What the package manager printed in the last change is in `~/.local/state/kua/last-change.log`.
+If the check before a change fails, the reason is in `last-check.log`, in the same folder.
 
 Only root can read the log of the helper. Each change writes a `start` line before it is made, and
 an `end` line with the result after it. If the `start` line cannot be written, the change does not

@@ -13,7 +13,7 @@ mod lock;
 mod request;
 mod service;
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -41,7 +41,8 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(3 * 60 * 60);
 /// that is stuck. The download is not part of it.
 const CHANGE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
-/// Whether the user cancelled the download.
+/// Whether the user cancelled the check or the download. Only commands that change nothing look
+/// at it.
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 
 enum Packages {
@@ -131,16 +132,17 @@ fn detach() {
 #[cfg(not(unix))]
 fn detach() {}
 
-/// Waits in the background for the app to cancel the download. The end of the input, as when
-/// the app is gone, does not cancel anything.
-fn listen() {
-    std::thread::spawn(|| {
+/// Waits in the background for the app to cancel. With `needs_app`, the end of the input does it
+/// too, as the app is gone then: nobody would see what is installed after the download.
+fn listen(needs_app: bool) {
+    std::thread::spawn(move || {
         // The input comes from the user, so it must not fill the memory.
         let input = BufReader::new(std::io::stdin().take(1024));
         if input
             .lines()
             .map_while(Result::ok)
             .any(|line| line == CANCEL)
+            || needs_app
         {
             CANCELLED.store(true, Ordering::Relaxed);
         }
@@ -188,7 +190,7 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
     let downloads = runner
         .with_timeout(DOWNLOAD_TIMEOUT)
         .with_cancel(&CANCELLED);
-    let Some(backend) = backend_for(family) else {
+    let Some(backend) = backend_for(family, runner.with_cancel(&CANCELLED)) else {
         return fail(
             exit::UNSUPPORTED,
             "only apt, dnf5 and pacman are supported by this version",
@@ -284,7 +286,11 @@ fn main() {
     }
     if request.mode == Mode::Execute {
         detach();
-        listen();
+    }
+    // The app always gives an input that is not a terminal. Reading one would stop a check in the
+    // background, and fail in a change, which has left it. With `sudo` there can be no input.
+    if !std::io::stdin().is_terminal() {
+        listen(request.mode == Mode::Execute && invoker.is_some());
     }
 
     std::process::exit(run(&request, invoker));

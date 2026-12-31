@@ -36,6 +36,11 @@ pub struct CommandOutput {
 pub trait CommandRunner {
     fn run(&self, program: &str, args: &[&str]) -> Result<CommandOutput, BackendError>;
 
+    /// Runs a command also if the user cancelled, to clean up after the one that was stopped.
+    fn run_anyway(&self, program: &str, args: &[&str]) -> Result<CommandOutput, BackendError> {
+        self.run(program, args)
+    }
+
     /// Runs a command that takes long, such as an installation, and hands each line it
     /// prints to `on_line` as soon as it is printed. Returns whether it succeeded.
     ///
@@ -232,6 +237,14 @@ impl CommandRunner for SystemRunner {
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
         })
+    }
+
+    fn run_anyway(&self, program: &str, args: &[&str]) -> Result<CommandOutput, BackendError> {
+        let runner = Self {
+            cancel: None,
+            ..*self
+        };
+        runner.run(program, args)
     }
 
     /// The timeout counts for the whole command, so it should be long for installations.

@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 use kua_core::Kernel;
 
 use crate::grub::loader_name;
+use crate::language::{in_language, system_language, ENV};
 use crate::CommandRunner;
 
 const GRUB_MENU: &str = "boot/grub/grub.cfg";
 // An absolute path, so that `PATH` cannot replace the program.
 const GRUB_MKCONFIG: &str = "/usr/bin/grub-mkconfig";
-const ENV: &str = "/usr/bin/env";
 
 /// Where the partition that UEFI starts from can be mounted. `/boot` is also the place of
 /// the kernels without one.
@@ -105,7 +105,7 @@ pub(crate) fn update_menu(
     // It can be a link.
     let menu = fs::canonicalize(root.join(GRUB_MENU)).map_err(|error| error.to_string())?;
     let new = menu.with_extension("cfg.kua-new");
-    let language = language(root);
+    let language = system_language(root);
     let result = make_menu(runner, &language, &menu, &new, installed, progress);
     if result.is_err() {
         // `grub-mkconfig` writes to a file of its own first, and leaves it if it fails.
@@ -116,24 +116,6 @@ pub(crate) fn update_menu(
     result
 }
 
-/// The language of the system, as `LANG=es_ES.UTF-8`. The menu is written in it.
-fn language(root: &Path) -> String {
-    let text = fs::read_to_string(root.join("etc/locale.conf")).unwrap_or_default();
-    let is_plain = |name: &&str| {
-        !name.is_empty()
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_.-@".contains(c))
-    };
-    let name = text
-        .lines()
-        .find_map(|line| line.strip_prefix("LANG="))
-        .map(|name| name.trim().trim_matches('"'))
-        .filter(is_plain)
-        .unwrap_or("C");
-    format!("LANG={name}")
-}
-
 fn make_menu(
     runner: &dyn CommandRunner,
     language: &str,
@@ -142,9 +124,8 @@ fn make_menu(
     installed: &[Kernel],
     progress: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
-    // Every command runs in English, as KUA reads what it prints, but not this one.
     let new_path = new.to_string_lossy();
-    let args = ["--unset=LC_ALL", language, GRUB_MKCONFIG, "-o", &new_path];
+    let args = in_language(language, GRUB_MKCONFIG, &["-o", &new_path]);
     match runner.run_streaming(ENV, &args, progress) {
         Ok(true) => {}
         Ok(false) => return Err("grub-mkconfig failed, so the menu did not change".to_string()),
@@ -164,7 +145,17 @@ fn make_menu(
     let replace = || {
         fs::set_permissions(new, fs::metadata(menu)?.permissions())?;
         fs::File::options().append(true).open(new)?.sync_all()?;
-        fs::copy(menu, menu.with_extension("cfg.kua-old"))?;
+        // A menu that did not change since KUA made it is not worth a copy, which would take the
+        // place of the one that someone changed by hand. The copy is made after the menu.
+        let old = menu.with_extension("cfg.kua-old");
+        let changed = |file: &Path| fs::metadata(file).and_then(|data| data.modified());
+        let unchanged =
+            changed(&old).is_ok_and(|copy| changed(menu).is_ok_and(|menu| menu <= copy));
+        if !unchanged {
+            fs::copy(menu, &old)?;
+        }
+        let copy = fs::File::options().append(true).open(&old)?;
+        copy.set_modified(std::time::SystemTime::now())?;
         fs::rename(new, menu)
     };
     replace().map_err(|error: std::io::Error| format!("could not replace the menu: {error}"))
@@ -374,6 +365,19 @@ timeout: 5
         assert_eq!(read("grub.cfg.kua-old").as_deref(), Some(old));
         assert_eq!(read("grub.cfg.kua-new"), None);
 
+        // The copy stays until someone changes the menu again.
+        for _ in 0..3 {
+            assert_eq!(update(Some(good)), Ok(()));
+            assert_eq!(read("grub.cfg.kua-old").as_deref(), Some(old));
+        }
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        let menu = fs::File::options()
+            .append(true)
+            .open(folder.join("grub.cfg"));
+        menu.unwrap().set_modified(later).unwrap();
+        assert_eq!(update(Some(good)), Ok(()));
+        assert_eq!(read("grub.cfg.kua-old").as_deref(), Some(good));
+
         // Another boot loader, or maybe.
         root.write("boot/limine.conf", "");
         assert!(!can_update_menu(&root.0));
@@ -382,16 +386,6 @@ timeout: 5
         assert!(can_update_menu(&root.0));
         set_loader(&root, "Limine 12");
         assert!(!can_update_menu(&root.0));
-    }
-
-    #[test]
-    fn an_odd_language_is_not_used() {
-        let root = root("language", &[]);
-        assert_eq!(language(&root.0), "LANG=C");
-        for text in ["LANG=", "LANG=a b", "LANG=$(reboot)", "LANG=es/../x"] {
-            root.write("etc/locale.conf", text);
-            assert_eq!(language(&root.0), "LANG=C", "{text}");
-        }
     }
 
     #[test]

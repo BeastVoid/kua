@@ -14,6 +14,7 @@ use kua_core::protocol::Action;
 use kua_core::{Kernel, Problem};
 
 use crate::apt::release_of;
+use crate::language::{in_language, system_language, ENV};
 use crate::{CommandRunner, SystemRunner};
 
 // Absolute paths, so that `PATH` cannot replace the programs.
@@ -250,7 +251,9 @@ impl<R: CommandRunner> Grub<R> {
     }
 
     fn update(&self, progress: &mut dyn FnMut(&str)) -> Result<(), String> {
-        match self.runner.run_streaming(UPDATE_GRUB, &[], progress) {
+        let language = system_language(&self.root);
+        let args = in_language(&language, UPDATE_GRUB, &[]);
+        match self.runner.run_streaming(ENV, &args, progress) {
             Ok(true) => Ok(()),
             Ok(false) => Err("update-grub failed".to_string()),
             Err(error) => Err(error.to_string()),
@@ -406,6 +409,7 @@ mod tests {
 
     use kua_core::{BackendError, KernelVersion};
 
+    use crate::language::tests::real_command;
     use crate::CommandOutput;
 
     use super::*;
@@ -555,6 +559,7 @@ mod tests {
 
     impl CommandRunner for FakeSystem {
         fn run(&self, program: &str, args: &[&str]) -> Result<CommandOutput, BackendError> {
+            let (program, args) = real_command(program, args);
             let name = program.rsplit('/').next().unwrap();
             self.calls.borrow_mut().push(name.to_string());
             let mut output = CommandOutput {
