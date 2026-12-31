@@ -27,7 +27,7 @@ install -d "$dir/contrib/polkit"
 install -m 0755 /build/release/kua /build/release/kua-helper "$dir"
 install -m 0755 contrib/install-helper.sh "$dir/contrib"
 install -m 0644 contrib/polkit/org.kua.helper.policy "$dir/contrib/polkit"
-install -m 0644 LICENSE README.md "$dir"
+install -m 0644 LICENSE README.md README.es.md "$dir"
 
 # Owned by root, so that the archive has nothing of the machine that built it.
 tar -C /tmp --sort=name --owner=0 --group=0 --numeric-owner -czf "/out/$name.tar.gz" "$name"

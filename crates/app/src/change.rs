@@ -68,6 +68,18 @@ pub fn progress_line(text: &str) -> Option<&str> {
     (!text.is_empty()).then_some(text)
 }
 
+/// A line of `dnf5` without the amounts at its end, such as `100% | 5.0 KiB/s | 124.0 B |`.
+/// They tell how a download goes, but for an installation they are only about one package.
+pub fn without_amounts(line: &str) -> &str {
+    let Some((start, _)) = line.split_once('|').filter(|_| line.starts_with('[')) else {
+        return line;
+    };
+    match start.trim_end().rsplit_once(' ') {
+        Some((step, percent)) if percent.ends_with('%') => step.trim_end(),
+        _ => line,
+    }
+}
+
 /// Where the output of the last change goes: a folder of the user, as only root can read
 /// the log of the helper.
 pub fn output_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
@@ -156,6 +168,29 @@ mod tests {
     fn names_the_places() {
         assert_eq!(place(Mount::Boot), "/boot");
         assert_eq!(place(Mount::BootAndRoot), "/ and /boot");
+    }
+
+    #[test]
+    fn hides_the_amounts_of_an_installation() {
+        // From Nobara 44.
+        let line =
+            "[5/6] Installing kernel-0:7.2.11-200.no 100% |   5.0 KiB/s | 124.0   B |  00m00s";
+        assert_eq!(
+            without_amounts(line),
+            "[5/6] Installing kernel-0:7.2.11-200.no"
+        );
+        let line =
+            "[1/6] Verify package files              100% |   7.0   B/s |   4.0   B |  00m01s";
+        assert_eq!(without_amounts(line), "[1/6] Verify package files");
+        for other in [
+            "Running transaction",
+            "Setting up a | b ...",
+            "[1/2] a | b",
+            "[|",
+            "",
+        ] {
+            assert_eq!(without_amounts(other), other);
+        }
     }
 
     #[test]

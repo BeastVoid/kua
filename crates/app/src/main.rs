@@ -12,7 +12,9 @@ use kua_core::{Family, Problem, System, Unsupported};
 use slint::{ModelRc, VecModel};
 
 use crate::catalog::{Catalog, Row};
-use crate::change::{format_bytes, output_path, place, progress_line, save_output, Review};
+use crate::change::{
+    format_bytes, output_path, place, progress_line, save_output, without_amounts, Review,
+};
 
 slint::include_modules!();
 
@@ -305,7 +307,12 @@ fn start_change(window: &MainWindow, pending: Pending) {
                     let line = line.to_string();
                     output.push(line.clone());
                     let _ = progress.upgrade_in_event_loop(move |window| {
-                        window.set_progress_line(line.into());
+                        let shown = if window.get_downloading() {
+                            &line
+                        } else {
+                            without_amounts(&line)
+                        };
+                        window.set_progress_line(shown.into());
                     });
                 }
             },

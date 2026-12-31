@@ -135,14 +135,19 @@ fn evaluate(request: &Request, services: &Services) -> Result<Evaluation, (Messa
             Some(Operation::Install(&found))
         }
         Action::Remove => {
-            let needed_by = services
-                .backend
-                .needed_by(&found)
-                .map_err(|error| (Message::Failed(error.to_string()), exit::FAILED))?;
-            if !needed_by.is_empty() {
-                refusal = Some(Problem::NeededBy(needed_by.join(",")));
+            let operation = Operation::Remove(&found);
+            // Not for a kernel that must stay anyway, as the package manager can fail to
+            // simulate that, and its error would hide the reason.
+            if check(services.backend, &facts, operation).is_allowed() {
+                let needed_by = services
+                    .backend
+                    .needed_by(&found)
+                    .map_err(|error| (Message::Failed(error.to_string()), exit::FAILED))?;
+                if !needed_by.is_empty() {
+                    refusal = Some(Problem::NeededBy(needed_by.join(",")));
+                }
             }
-            Some(Operation::Remove(&found))
+            Some(operation)
         }
         Action::SetDefault | Action::StartOnce | Action::AlwaysNewest | Action::UpdateMenu => {
             refusal = (services.boot_refusal)(request.action, &found);
@@ -290,6 +295,10 @@ mod tests {
         }
 
         fn needed_by(&self, kernel: &Kernel) -> Result<Vec<String>, BackendError> {
+            // As `dnf5` on Nobara, where protected packages need the only kernel.
+            if self.is_running(kernel, RUNNING) {
+                return Err(BackendError::Parse("broken dependencies".to_string()));
+            }
             let needed = kernel.package.ends_with("-needed");
             let packages = ["linux-image-generic", "linux-generic"];
             Ok(packages
