@@ -1,11 +1,13 @@
 # KUA: Kernel Upgrade App
 
+**English** | [Español](README.es.md)
+
 A simple app to update or change the Linux kernel, written in Rust.
 
 ![KUA with the kernels that can be installed](assets/screenshot.png)
 
 > **Status: early development.** KUA lists, installs and removes kernels on Debian-based systems
-> (`apt`: Debian, Ubuntu, Linux Mint), on Fedora (`dnf` 5) and on Arch and its derivatives
+> (`apt`: Debian, Ubuntu, Linux Mint), on Fedora and Nobara (`dnf` 5) and on Arch and its derivatives
 > (`pacman`). On Debian-based systems it also chooses which kernel starts.
 > Keep a kernel that you know works, so you can start it from the boot menu if a new one fails.
 
@@ -14,9 +16,9 @@ A simple app to update or change the Linux kernel, written in Rust.
 | Package manager | Examples | Status |
 |---|---|---|
 | `apt` | Debian, Ubuntu, Linux Mint | Works |
-| `dnf` 5 | Fedora | Works |
+| `dnf` 5 | Fedora, Nobara | Works |
 | `dnf` 4 | RHEL and compatible | Not supported yet |
-| `pacman` | Arch and derivatives | Works |
+| `pacman` | CachyOS, or Arch and derivatives | Works |
 
 On `dnf` 4 systems KUA shows your system information and says that listing kernels is not
 available yet. It never changes anything on them.
@@ -35,10 +37,9 @@ Virtual machines work.
 
 ## Download
 
-Get the latest version from the [GitHub Releases page](https://github.com/BeastVoid/kua/releases).
+Get the latest stable version from the [GitHub Releases page](https://github.com/BeastVoid/kua/releases).
 It works on x86_64 systems such as Ubuntu 22.04, Linux Mint 21, Debian 12, Fedora 45 and later
 versions.
-Versions below 1.0 are pre-releases.
 
 ### Package (recommended)
 
@@ -195,6 +196,12 @@ but the next `dnf upgrade` with a new kernel applies the limit again: to keep mo
 if it is an older one. `dnf` does not report a failed initramfs, so KUA checks that the files of
 the new kernel are in `/boot`. A change also discards an update that waits for the next restart.
 
+On Nobara, KUA does not list or change the `kernel-eac` kernels, made for games with Easy
+Anti-Cheat. Nobara updates them, and can choose them to start by default. Nobara also has a single
+`kernel-devel-matched` package, which its `akmods` needs, so the kernel with that version cannot be
+removed, and KUA says that other packages need it. To remove that kernel, first move the package to
+another installed one: `sudo dnf install kernel-devel-matched-<version of the other kernel>`.
+
 With `pacman`, each flavour is one package, such as `linux-lts` or `linux-zen`, and only one version
 of it can be installed. So KUA installs flavours that you do not have yet, with the headers and
 drivers that the running kernel has, if they are offered. It never upgrades a kernel, as Arch only
@@ -225,13 +232,14 @@ takes more than 2 MiB.
 
 ## Testing
 
-KUA is tested on five virtual machines, which cover each package manager it supports:
+KUA is tested on six virtual machines, which cover each package manager it supports:
 
 | Package manager | OS | Desktop | Tested |
 |---|---|---|---|
 | `apt` | Xubuntu 26.10 | Xfce | Everything, including real kernel installs and removals |
 | `apt` | LMDE 7 (Debian 13) | Cinnamon | Everything, including real kernel installs and removals |
 | `dnf` | Fedora 45 Workstation | GNOME | Everything, including real kernel installs and removals |
+| `dnf` | Nobara 44 (Fedora-based) | KDE Plasma | Everything, including real kernel installs and removals |
 | `pacman` | CachyOS (Arch-based) | KDE Plasma | Everything, including real kernel installs and removals |
 | `pacman` | EndeavourOS (Arch-based), with GRUB and `dracut` | GNOME | Everything, including real kernel installs and removals |
 

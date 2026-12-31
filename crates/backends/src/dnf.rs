@@ -223,6 +223,11 @@ pub(crate) fn to_install(
         wanted.truncate(1);
     }
     wanted.retain(|name| *name != kernel.package);
+    // It has no files, only what pulls the headers in. Nobara keeps one for all kernels, so
+    // an older kernel would downgrade it, and that is refused.
+    if KernelVersion::parse(running).is_some_and(|running| kernel.version < running) {
+        wanted.retain(|name| !name.contains("-devel-matched-"));
+    }
 
     let mut packages = vec![kernel.package.clone()];
     if wanted.is_empty() {
@@ -483,6 +488,30 @@ kernel-7.2.11-300.fc45.x86_64
         let calls = backend.runner.calls.borrow();
         assert!(calls[1].contains("kernel-modules-extra-7.3.11"));
         assert!(!calls[1].contains("tools") && !calls[1].contains("devel"));
+    }
+
+    #[test]
+    fn an_older_kernel_does_not_downgrade_the_package_for_the_headers() {
+        // From Nobara 44.
+        let running = "7.3.8-201.nobara.fc44.x86_64";
+        let installed = format!(
+            "kernel-core-{running}\nkernel-devel-{running}\nkernel-devel-matched-{running}\n"
+        );
+        let packages_for = |release: &str| {
+            let devel = format!("kernel-devel-{release}");
+            let matched = format!("kernel-devel-matched-{release}");
+            let offered = format!("{devel}\n{matched}\n");
+            let backend = backend(vec![
+                (&["-qa"], ok(&installed)),
+                (&["repoquery"], ok(&offered)),
+            ]);
+            let kernel = kernel(&format!("kernel-core-{release}"));
+            let packages = to_install(&backend.runner, &kernel, running).unwrap();
+            assert_eq!(packages[..2], [kernel.package, devel]);
+            packages.contains(&matched)
+        };
+        assert!(packages_for("7.3.10-200.nobara.fc44.x86_64"));
+        assert!(!packages_for("7.2.11-200.nobara.fc44.x86_64"));
     }
 
     #[test]
