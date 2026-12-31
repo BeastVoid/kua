@@ -15,7 +15,7 @@ export enum UnsupportedReason { none, wsl, container, immutable, architecture, d
 export enum ListState { ready, loading, unavailable, failed }
 
 // What the user can ask for.
-export enum Change { install, remove, set-default, start-once, always-newest }
+export enum Change { install, remove, set-default, start-once, always-newest, update-menu }
 
 // Where a kernel change is, from the first question to the end.
 export enum Step { idle, checking, confirm, blocked, running, finished }
@@ -48,6 +48,7 @@ export enum ProblemKind {
     default-kernel,
     other-default,
     not-in-boot-menu,
+    still-in-boot-menu,
     once-would-stay,
 }
 
@@ -374,6 +375,9 @@ component NoticeList inherits VerticalLayout {
         if (notice.kind == ProblemKind.not-in-boot-menu) {
             return @tr("This kernel was not found in the boot menu of GRUB.");
         }
+        if (notice.kind == ProblemKind.still-in-boot-menu) {
+            return @tr("The boot menu still has a kernel that was removed.");
+        }
         if (notice.kind == ProblemKind.once-would-stay) {
             return @tr("GRUB cannot write to the disk of /boot, so this kernel would start every time and not once.");
         }
@@ -527,11 +531,16 @@ export component MainWindow inherits Window {
     in property <Ending> ending;
     // The boot menu lacks the kernel that was just installed.
     in property <bool> not-in-menu;
+    // It still has the kernel that was just removed.
+    in property <bool> still-in-menu;
+    // KUA can make the menu again.
+    in property <bool> can-update-menu;
     // Where the output of the last change is, or empty if it could not be written.
     in property <string> output-path;
     callback request-change(Change, string, string);
     callback confirm-change();
     callback cancel-download();
+    callback update-menu();
     callback close-dialog();
     // The texts of the dialog that depend on the change.
     private property <string> question:
@@ -556,19 +565,26 @@ export component MainWindow inherits Window {
         : root.downloading ? @tr("Downloading...")
         : root.change == Change.install ? @tr("Installing...")
         : root.change == Change.remove ? @tr("Removing...")
+        : root.change == Change.update-menu ? @tr("Updating the boot menu...")
         : @tr("Changing the startup...");
     private property <string> done-title:
         root.change == Change.install ? @tr("Kernel installed")
         : root.change == Change.remove ? @tr("Kernel removed")
+        : root.change == Change.update-menu ? @tr("Boot menu updated")
         : @tr("Startup changed");
     private property <string> done-text:
         root.change == Change.install && root.not-in-menu ? @tr("The kernel is installed, but it is not in the boot menu, so it cannot start yet. Update the menu of your boot loader first.")
         : root.change == Change.install && root.has-default ? @tr("Another kernel is the default one. To use the new one, set it as default or start it once from the installed kernels.")
-        : root.change == Change.install ? @tr("Restart the computer to use it. If another kernel starts, choose this one in the advanced options of the boot menu.")
+        : root.change == Change.install ? @tr("Restart the computer to use it. If another kernel starts, choose this one in the boot menu.")
+        : root.change == Change.remove && root.still-in-menu ? @tr("The kernel was removed, but it is still in the boot menu, and the computer may try to start it. Update the menu before you restart.")
         : root.change == Change.remove ? @tr("The kernel was removed.")
+        : root.change == Change.update-menu ? @tr("The boot menu has the kernels that are installed now.")
         : root.change == Change.set-default ? @tr("This kernel starts from now on, also when a newer one is installed.")
         : root.change == Change.start-once ? @tr("Restart the computer to use it. After that the usual kernel starts again.")
         : @tr("The settings of the system count again.");
+    private property <bool> offers-menu:
+        root.step == Step.finished && root.ending == Ending.done && root.can-update-menu
+        && ((root.change == Change.install && root.not-in-menu) || (root.change == Change.remove && root.still-in-menu));
     // Kept here, so that switching tabs does not reset them.
     private property <int> current-tab;
     // No dialog is open.
@@ -753,7 +769,7 @@ export component MainWindow inherits Window {
             : root.ending == Ending.busy ? @tr("Busy")
             : @tr("The change failed");
 
-        if root.step != Step.checking && root.change != Change.always-newest: VerticalLayout {
+        if root.step != Step.checking && root.change != Change.always-newest && root.change != Change.update-menu: VerticalLayout {
             spacing: 2px;
 
             Text {
@@ -840,6 +856,23 @@ export component MainWindow inherits Window {
             text: @tr("See {} for details.", root.output-path);
             wrap: word-wrap;
             color: Palette.foreground;
+        }
+
+        if root.offers-menu: Text {
+            text: @tr("KUA can update it now. Changes made by hand in /boot/grub/grub.cfg are lost, and a copy of the old file is kept as grub.cfg.kua-old.");
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+
+        if root.offers-menu: HorizontalLayout {
+            alignment: start;
+
+            Button {
+                text: @tr("Update the boot menu");
+                clicked => {
+                    root.update-menu();
+                }
+            }
         }
 
         if root.step == Step.running && root.downloading: HorizontalLayout {

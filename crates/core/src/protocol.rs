@@ -42,11 +42,14 @@ pub enum Action {
     StartOnce,
     /// Back to the normal behaviour: no kernel is chosen. Takes no package.
     AlwaysNewest,
+    /// Makes the menu of GRUB again, on systems that do not do it by themselves. Takes no
+    /// package.
+    UpdateMenu,
 }
 
 impl Action {
     pub fn takes_package(self) -> bool {
-        self != Self::AlwaysNewest
+        !matches!(self, Self::AlwaysNewest | Self::UpdateMenu)
     }
 }
 
@@ -58,6 +61,7 @@ impl fmt::Display for Action {
             Self::SetDefault => "set-default",
             Self::StartOnce => "start-once",
             Self::AlwaysNewest => "always-newest",
+            Self::UpdateMenu => "update-menu",
         })
     }
 }
@@ -72,6 +76,7 @@ impl FromStr for Action {
             "set-default" => Ok(Self::SetDefault),
             "start-once" => Ok(Self::StartOnce),
             "always-newest" => Ok(Self::AlwaysNewest),
+            "update-menu" => Ok(Self::UpdateMenu),
             _ => Err(()),
         }
     }
@@ -202,6 +207,7 @@ fn code(problem: &Problem) -> String {
         Problem::DefaultKernel => "default-kernel".to_string(),
         Problem::OtherDefault => "other-default".to_string(),
         Problem::NotInBootMenu => "not-in-boot-menu".to_string(),
+        Problem::StillInBootMenu => "still-in-boot-menu".to_string(),
         Problem::OnceWouldStay => "once-would-stay".to_string(),
     }
 }
@@ -237,6 +243,7 @@ fn from_code(text: &str) -> Option<Problem> {
         "default-kernel" => Problem::DefaultKernel,
         "other-default" => Problem::OtherDefault,
         "not-in-boot-menu" => Problem::NotInBootMenu,
+        "still-in-boot-menu" => Problem::StillInBootMenu,
         "once-would-stay" => Problem::OnceWouldStay,
         _ => return None,
     };
@@ -263,6 +270,7 @@ mod tests {
             Message::Block(Problem::CannotInstall),
             Message::Block(Problem::DefaultKernel),
             Message::Block(Problem::NotInBootMenu),
+            Message::Warn(Problem::StillInBootMenu),
             Message::Block(Problem::OnceWouldStay),
             Message::Warn(Problem::OtherDefault),
             Message::Warn(Problem::NoFallback),
@@ -367,6 +375,7 @@ mod tests {
             Action::SetDefault,
             Action::StartOnce,
             Action::AlwaysNewest,
+            Action::UpdateMenu,
         ] {
             assert_eq!(action.to_string().parse(), Ok(action));
         }

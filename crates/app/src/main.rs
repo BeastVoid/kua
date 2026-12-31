@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
-use kua_backends::{backend_for, is_root, Canceller, Grub, HelperClient, Outcome};
+use kua_backends::{backend_for, can_update_menu, is_root, Canceller, Grub, HelperClient, Outcome};
 use kua_core::protocol::{Action, Message};
 use kua_core::{Family, Problem, System, Unsupported};
 use slint::{ModelRc, VecModel};
@@ -151,6 +151,7 @@ fn notice(problem: &Problem) -> Notice {
         Problem::DefaultKernel => ProblemKind::DefaultKernel,
         Problem::OtherDefault => ProblemKind::OtherDefault,
         Problem::NotInBootMenu => ProblemKind::NotInBootMenu,
+        Problem::StillInBootMenu => ProblemKind::StillInBootMenu,
         Problem::OnceWouldStay => ProblemKind::OnceWouldStay,
     };
     let (place, free, needed) = match problem {
@@ -316,7 +317,9 @@ fn start_change(window: &MainWindow, pending: Pending) {
                 window.set_step(Step::Blocked);
             }
             other => {
-                window.set_not_in_menu(review.warnings.contains(&Problem::NotInBootMenu));
+                let warns = |problem| review.warnings.contains(&problem);
+                window.set_not_in_menu(warns(Problem::NotInBootMenu));
+                window.set_still_in_menu(warns(Problem::StillInBootMenu));
                 finish(&window, other, output);
             }
         });
@@ -374,6 +377,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     Change::SetDefault => Action::SetDefault,
                     Change::StartOnce => Action::StartOnce,
                     Change::AlwaysNewest => Action::AlwaysNewest,
+                    Change::UpdateMenu => Action::UpdateMenu,
                 },
                 package: package.to_string(),
             };
@@ -391,6 +395,21 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             };
             start_change(&window, request);
+        }
+    });
+    window.set_can_update_menu(can_update_menu(Path::new("/")));
+    window.on_update_menu({
+        let window = window.as_weak();
+        move || {
+            // The dialog with the button said what it does.
+            if let Some(window) = window.upgrade() {
+                window.set_change(Change::UpdateMenu);
+                let request = Pending {
+                    action: Action::UpdateMenu,
+                    package: String::new(),
+                };
+                start_change(&window, request);
+            }
         }
     });
     window.on_close_dialog({

@@ -37,8 +37,8 @@ pub struct Services<'a> {
     pub facts: &'a dyn Fn() -> Result<Facts, BackendError>,
     /// Why the boot loader cannot do what is asked, if so.
     pub boot_refusal: &'a dyn Fn(Action, &Kernel) -> Option<Problem>,
-    /// What the user must know to start a kernel that was just installed.
-    pub boot_warning: &'a dyn Fn(&Kernel) -> Option<Problem>,
+    /// What the user must know before the next restart, after this change.
+    pub boot_warning: &'a dyn Fn(Action, &Kernel) -> Option<Problem>,
 }
 
 fn say(out: &mut dyn Write, message: &Message) {
@@ -71,9 +71,18 @@ impl Executor for Logged<'_> {
         kernel: &Kernel,
         progress: &mut dyn FnMut(&str),
     ) -> Result<(), String> {
-        (self.record)(&format!("start {action} {}", kernel.package))
+        (self.record)(&format!("start {}", described(action, kernel)))
             .map_err(|error| format!("could not write the log: {error}"))?;
         self.inner.run(action, kernel, progress)
+    }
+}
+
+/// As the request is written to the log.
+fn described(action: Action, kernel: &Kernel) -> String {
+    if action.takes_package() {
+        format!("{action} {}", kernel.package)
+    } else {
+        action.to_string()
     }
 }
 
@@ -135,7 +144,7 @@ fn evaluate(request: &Request, services: &Services) -> Result<Evaluation, (Messa
             }
             Some(Operation::Remove(&found))
         }
-        Action::SetDefault | Action::StartOnce | Action::AlwaysNewest => {
+        Action::SetDefault | Action::StartOnce | Action::AlwaysNewest | Action::UpdateMenu => {
             refusal = (services.boot_refusal)(request.action, &found);
             None
         }
@@ -217,10 +226,8 @@ pub fn handle(request: &Request, services: &Services, out: &mut dyn Write) -> i3
         .run(request.action, &evaluation.kernel, &mut progress)
     {
         Ok(()) => {
-            if request.action == Action::Install {
-                if let Some(problem) = (services.boot_warning)(&evaluation.kernel) {
-                    say(out, &Message::Warn(problem));
-                }
+            if let Some(problem) = (services.boot_warning)(request.action, &evaluation.kernel) {
+                say(out, &Message::Warn(problem));
             }
             say(out, &Message::Done);
             exit::OK
@@ -241,7 +248,7 @@ fn find_kernel(
     let kernels = match request.action {
         Action::Install => backend.available()?,
         // The newest comes first.
-        Action::AlwaysNewest => return Ok(facts.installed.first().cloned()),
+        Action::AlwaysNewest | Action::UpdateMenu => return Ok(facts.installed.first().cloned()),
         _ => facts.installed.clone(),
     };
     Ok(kernels.into_iter().find(|k| k.package == request.package))
@@ -376,8 +383,8 @@ mod tests {
     }
 
     /// The boot menu lacks the kernels for `aws`.
-    fn boot_warning(kernel: &Kernel) -> Option<Problem> {
-        let lacks = kernel.package.ends_with("-aws");
+    fn boot_warning(action: Action, kernel: &Kernel) -> Option<Problem> {
+        let lacks = kernel.package.ends_with("-aws") && action == Action::Install;
         lacks.then_some(Problem::NotInBootMenu)
     }
 
