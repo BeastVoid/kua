@@ -102,7 +102,7 @@ impl<R: CommandRunner> Grub<R> {
     /// everything can be read, so what cannot be found out is a reason too.
     pub fn refusal(&self, action: Action, kernel: &Kernel, as_root: bool) -> Option<Problem> {
         match action {
-            Action::Install | Action::Remove => return None,
+            Action::Install | Action::Remove | Action::UpdateMenu => return None,
             _ if !self.is_used() => return Some(Problem::NotInBootMenu),
             Action::AlwaysNewest => return None,
             Action::SetDefault | Action::StartOnce => {}

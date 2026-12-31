@@ -29,7 +29,7 @@ Virtual machines work.
 > **Warning: boot loaders other than GRUB.** KUA installs and removes kernels, but the scripts of your
 > distro add them to the boot menu. With systemd-boot, Limine, rEFInd or another boot loader, check
 > that a new kernel is in the menu before you remove an old one. KUA only checks it with `pacman`,
-> for GRUB, Limine and systemd-boot, and warns after an installation if the kernel is not there.
+> for GRUB, Limine and systemd-boot, and tells you after a change if the menu is not right.
 > Choosing the [default kernel](#default-kernel) only works with GRUB on Debian-based systems. If you
 > replaced GRUB and its files are still there, KUA can show that option, but it has no effect.
 
@@ -52,6 +52,22 @@ To update KUA, install the package of the new version in the same way. To remove
 `sudo apt remove kua`, or `sudo apt purge kua` to also delete the log of the changes and
 [the default kernel](#default-kernel) you chose. On Fedora, run `sudo dnf remove kua`, which keeps
 the log in `/var/log/kua`.
+
+### Arch and derivatives
+
+Build the package `kua` from the [AUR](https://aur.archlinux.org/packages/kua), with a helper such as
+`paru -S kua` or `yay -S kua`, or by hand:
+
+```sh
+git clone https://aur.archlinux.org/kua.git
+cd kua
+makepkg -si
+```
+
+It compiles KUA, which takes some minutes. To remove it: `sudo pacman -R kua`.
+
+If `pacman` says that `kua-helper` exists in the filesystem, you installed it before from the archive:
+remove that one first with `sudo sh contrib/install-helper.sh --uninstall`.
 
 ### Archive
 
@@ -145,7 +161,8 @@ sudo sh contrib/install-helper.sh
 ```
 
 Checking a change does not need root: `kua-helper check remove <package>`. The operations are
-`install`, `remove`, `set-default` and `start-once` with a package, and `always-newest`.
+`install`, `remove`, `set-default` and `start-once` with a package, and `always-newest` and
+`update-menu` without one.
 To remove it again: `sudo sh contrib/install-helper.sh --uninstall`.
 
 With `apt`, installing a kernel runs `apt-get install --no-remove`, so it never removes other
@@ -190,8 +207,10 @@ supports upgrading the whole system: do that with `sudo pacman -Syu`.
 - After an upgrade, the running kernel is still the old one until you restart. KUA shows its package
   with the new version, and does not remove it.
 - `pacman` does not report a failed initramfs or boot menu, so KUA checks the files of the kernel and
-  the menu. With GRUB, Arch does not update the menu by itself: run
-  `sudo grub-mkconfig -o /boot/grub/grub.cfg` after an installation and after a removal.
+  the menu. With GRUB, Arch does not update the menu by itself, and it can still start a
+  kernel that you removed. KUA tells you after the change, and its "Update the boot menu" button
+  makes the menu again. Changes made by hand in that file are lost, and the old one is kept as
+  `/boot/grub/grub.cfg.kua-old`. To do it yourself: `sudo grub-mkconfig -o /boot/grub/grub.cfg`.
 - Drivers that are not named after the kernel, such as `nvidia-open`, are not installed for the new
   one. Use the `-dkms` package of the driver, with the headers of each kernel.
 - If `pacman` was stopped halfway, it leaves the file `/var/lib/pacman/db.lck`, and every change
@@ -206,7 +225,7 @@ takes more than 2 MiB.
 
 ## Testing
 
-KUA is tested on four virtual machines, which cover each package manager it supports:
+KUA is tested on five virtual machines, which cover each package manager it supports:
 
 | Package manager | OS | Desktop | Tested |
 |---|---|---|---|
@@ -214,6 +233,7 @@ KUA is tested on four virtual machines, which cover each package manager it supp
 | `apt` | LMDE 7 (Debian 13) | Cinnamon | Everything, including real kernel installs and removals |
 | `dnf` | Fedora 45 Workstation | GNOME | Everything, including real kernel installs and removals |
 | `pacman` | CachyOS (Arch-based) | KDE Plasma | Everything, including real kernel installs and removals |
+| `pacman` | EndeavourOS (Arch-based), with GRUB and `dracut` | GNOME | Everything, including real kernel installs and removals |
 
 ## Roadmap
 

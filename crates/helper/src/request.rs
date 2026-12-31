@@ -7,7 +7,7 @@ use kua_core::protocol::Action;
 
 pub const USAGE: &str =
     "usage: kua-helper [check] <install|remove|set-default|start-once> <package>
-       kua-helper [check] always-newest";
+       kua-helper [check] <always-newest|update-menu>";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -159,6 +159,9 @@ mod tests {
         assert_eq!(request.action, Action::AlwaysNewest);
         assert_eq!(request.to_string(), "always-newest");
         assert!(parse(&["always-newest", "linux-image-7.3.0-16-generic"]).is_err());
+        let request = parse(&["update-menu"]).unwrap();
+        assert_eq!(request.action, Action::UpdateMenu);
+        assert!(parse(&["update-menu", "/boot/grub/grub.cfg"]).is_err());
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! the kernel list and the system state are read here, not passed in.
 //!
 //! Usage: `kua-helper [check] <install|remove|set-default|start-once> <package>`, or
-//! `kua-helper [check] always-newest`.
+//! `kua-helper [check] <always-newest|update-menu>`.
 //! `check` only reports what the safety checks say, and needs no root.
 
 mod journal;
@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kua_backends::{
-    backend_for, gather_facts, is_root, AptChanger, DnfChanger, DownloadError, Grub, PacmanChanger,
-    SystemRunner, DOWNLOADS,
+    backend_for, can_update_menu, gather_facts, is_root, AptChanger, DnfChanger, DownloadError,
+    Grub, PacmanChanger, SystemRunner, DOWNLOADS,
 };
 use kua_core::protocol::{exit, Action, Message, CANCEL};
 use kua_core::{Family, Kernel, Problem, Unsupported};
@@ -108,6 +108,12 @@ impl Executor for Changer {
             Action::SetDefault => self.grub.set_default(kernel, progress),
             Action::StartOnce => self.grub.start_once(kernel),
             Action::AlwaysNewest => self.grub.always_newest(progress),
+            Action::UpdateMenu => match &self.packages {
+                Packages::Pacman(pacman) => pacman.update_menu(progress),
+                Packages::Apt(_) | Packages::Dnf(_) => {
+                    Err("this system updates the menu by itself".to_string())
+                }
+            },
         }
     }
 }
@@ -212,6 +218,10 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
     };
     let as_root = request.mode == Mode::Execute;
     let boot_refusal = |action: Action, kernel: &Kernel| match action {
+        Action::UpdateMenu => {
+            let can = family == Family::Pacman && can_update_menu(Path::new("/"));
+            (!can).then_some(Problem::NotInBootMenu)
+        }
         // Arch can have `update-grub` too, but the menu has other names there.
         Action::SetDefault | Action::StartOnce | Action::AlwaysNewest
             if family == Family::Pacman =>
@@ -220,8 +230,8 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
         }
         _ => changer.grub.refusal(action, kernel, as_root),
     };
-    let boot_warning = |kernel: &Kernel| match &changer.packages {
-        Packages::Pacman(pacman) => pacman.boot_warning(kernel),
+    let boot_warning = |action: Action, kernel: &Kernel| match &changer.packages {
+        Packages::Pacman(pacman) => pacman.boot_warning(action, kernel),
         Packages::Apt(_) | Packages::Dnf(_) => None,
     };
     let journal = Journal::new(Path::new(LOG_FILE), invoker);
