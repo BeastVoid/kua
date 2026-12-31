@@ -94,11 +94,19 @@ struct Evaluation {
     size: Option<InstallSize>,
 }
 
+/// What to answer when the system could not be read.
+fn failure(error: BackendError) -> (Message, i32) {
+    let code = match error {
+        BackendError::Cancelled => exit::CANCELLED,
+        _ => exit::FAILED,
+    };
+    (Message::Failed(error.to_string()), code)
+}
+
 /// Reads the system and checks the request against it. On failure, the message and the
 /// exit code to give.
 fn evaluate(request: &Request, services: &Services) -> Result<Evaluation, (Message, i32)> {
-    let mut facts =
-        (services.facts)().map_err(|error| (Message::Failed(error.to_string()), exit::FAILED))?;
+    let mut facts = (services.facts)().map_err(failure)?;
     let found = match find_kernel(request, services.backend, &facts) {
         Ok(Some(kernel)) => kernel,
         Ok(None) => {
@@ -108,7 +116,7 @@ fn evaluate(request: &Request, services: &Services) -> Result<Evaluation, (Messa
             };
             return Err((Message::Failed(reason.to_string()), exit::BAD_REQUEST));
         }
-        Err(error) => return Err((Message::Failed(error.to_string()), exit::FAILED)),
+        Err(error) => return Err(failure(error)),
     };
 
     // The package manager is asked too, so that the app can tell before the password what
@@ -127,6 +135,7 @@ fn evaluate(request: &Request, services: &Services) -> Result<Evaluation, (Messa
                     upgrades = plan.upgrades;
                 }
                 Ok(None) => {}
+                Err(BackendError::Cancelled) => return Err(failure(BackendError::Cancelled)),
                 Err(error) => {
                     eprintln!("kua-helper: {error}");
                     refusal = Some(Problem::CannotInstall);
@@ -139,10 +148,7 @@ fn evaluate(request: &Request, services: &Services) -> Result<Evaluation, (Messa
             // Not for a kernel that must stay anyway, as the package manager can fail to
             // simulate that, and its error would hide the reason.
             if check(services.backend, &facts, operation).is_allowed() {
-                let needed_by = services
-                    .backend
-                    .needed_by(&found)
-                    .map_err(|error| (Message::Failed(error.to_string()), exit::FAILED))?;
+                let needed_by = services.backend.needed_by(&found).map_err(failure)?;
                 if !needed_by.is_empty() {
                     refusal = Some(Problem::NeededBy(needed_by.join(",")));
                 }
@@ -170,6 +176,11 @@ fn evaluate(request: &Request, services: &Services) -> Result<Evaluation, (Messa
 
 /// Handles a request and returns the exit code, see [`exit`].
 pub fn handle(request: &Request, services: &Services, out: &mut dyn Write) -> i32 {
+    let installs = request.mode == Mode::Execute && request.action == Action::Install;
+    if installs {
+        // The lists of packages can be downloaded first, and that can be cancelled too.
+        say(out, &Message::Downloading);
+    }
     let evaluation = match evaluate(request, services) {
         Ok(result) => result,
         Err((message, code)) => {
@@ -202,8 +213,7 @@ pub fn handle(request: &Request, services: &Services, out: &mut dyn Write) -> i3
         return exit::OK;
     }
 
-    if request.action == Action::Install {
-        say(out, &Message::Downloading);
+    if installs {
         let mut progress = |line: &str| say(out, &Message::Log(line.to_string()));
         match services
             .executor
@@ -288,6 +298,9 @@ mod tests {
             release: &str,
         ) -> Result<Option<InstallPlan>, BackendError> {
             assert_eq!(release, RUNNING);
+            if kernel.package.ends_with("-cancelled") {
+                return Err(BackendError::Cancelled);
+            }
             if kernel.package.ends_with("-broken") {
                 return Err(BackendError::Parse("E: unmet dependencies".to_string()));
             }
@@ -317,6 +330,7 @@ mod tests {
                 kernel("7.3.0-16-generic"),
                 kernel("7.3.0-1009-aws"),
                 kernel("7.3.0-16-broken"),
+                kernel("7.3.0-16-cancelled"),
             ])
         }
 
@@ -544,8 +558,8 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "warn other-flavour",
                 "downloading",
+                "warn other-flavour",
                 "installing",
                 "warn not-in-boot-menu",
                 "result ok"
@@ -573,7 +587,7 @@ mod tests {
         let install = request(Mode::Execute, Action::Install, "7.3.0-99-generic");
         let (code, lines) = run(&install, &recorder, facts(&[RUNNING]));
         assert_eq!(code, exit::BAD_REQUEST);
-        assert!(lines[0].starts_with("result failed"));
+        assert!(lines[1].starts_with("result failed"));
 
         let remove = request(Mode::Execute, Action::Remove, "7.3.0-8-generic");
         let (code, _) = run(&remove, &recorder, facts(&[RUNNING, "7.3.0-9-generic"]));
@@ -612,6 +626,19 @@ mod tests {
                 *recorder.done.borrow(),
                 ["download linux-image-7.3.0-16-generic"]
             );
+        }
+    }
+
+    #[test]
+    fn can_be_cancelled_before_the_download_too() {
+        for (mode, before) in [(Mode::Check, vec![]), (Mode::Execute, vec!["downloading"])] {
+            let recorder = Recorder::default();
+            let request = request(mode, Action::Install, "7.3.0-16-cancelled");
+            let (code, lines) = run(&request, &recorder, facts(&[RUNNING]));
+            assert_eq!(code, exit::CANCELLED);
+            assert_eq!(lines[..before.len()], before);
+            assert_eq!(lines[before.len()..], ["result failed it was cancelled"]);
+            assert!(recorder.done.borrow().is_empty());
         }
     }
 
@@ -703,8 +730,8 @@ mod tests {
         };
         let (code, lines) = run_with_plan(&request, &recorder, huge, &[]);
         assert_eq!(code, exit::REFUSED);
-        assert_eq!(lines[0], "size 30000000000 60000000000");
-        assert!(lines[1].starts_with("block low-space "), "{lines:?}");
+        assert_eq!(lines[..2], ["downloading", "size 30000000000 60000000000"]);
+        assert!(lines[2].starts_with("block low-space "), "{lines:?}");
         assert_eq!(lines.last().unwrap(), "result refused");
         assert!(recorder.done.borrow().is_empty());
     }

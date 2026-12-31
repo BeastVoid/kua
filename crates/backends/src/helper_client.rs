@@ -37,7 +37,7 @@ pub enum Outcome {
     Busy,
     /// `pkexec` or the helper is not installed.
     Missing,
-    /// The user cancelled the download. Nothing was changed.
+    /// The user cancelled the check or the download. Nothing was changed.
     DownloadCancelled,
     /// The download failed, for this reason. Nothing was changed.
     DownloadFailed(String),
@@ -45,12 +45,12 @@ pub enum Outcome {
     Failed(String),
 }
 
-/// Cancels the download of a change that runs in another thread.
+/// Cancels a check, or the download of a change, that runs in another thread.
 #[derive(Debug, Clone, Default)]
 pub struct Canceller(Arc<Mutex<Option<ChildStdin>>>);
 
 impl Canceller {
-    /// Does nothing if the change is not running. The helper ignores it once it installs.
+    /// Does nothing if nothing is running. The helper ignores it once it installs.
     pub fn cancel(&self) {
         if let Some(input) = self.input().as_mut() {
             // It fails if the helper just ended, and then there is nothing to cancel.
@@ -85,15 +85,17 @@ impl HelperClient {
     }
 
     /// Asks what the safety checks say, without changing anything. Needs no password.
+    /// `canceller` stops it.
     pub fn check(
         &self,
         action: Action,
         package: &str,
+        canceller: &Canceller,
         on_message: &mut dyn FnMut(&Message),
     ) -> Outcome {
         let mut command = Command::new(&self.helper);
         command.arg("check").args(request(action, package));
-        run(command, &Canceller::default(), on_message)
+        run(command, canceller, on_message)
     }
 
     /// Makes the change. The user is asked for a password, and the helper tells how it
@@ -241,6 +243,7 @@ mod tests {
             client.check(
                 Action::Install,
                 "linux-image-7.3.0-11-generic",
+                &Canceller::default(),
                 &mut on_message,
             )
         };
@@ -377,7 +380,8 @@ mod tests {
         assert_eq!(messages, ["log remove", "log linux-image-x; rm -rf /"]);
 
         messages.clear();
-        client.check(Action::Install, "linux-image-y", &mut |m| {
+        let nobody = Canceller::default();
+        client.check(Action::Install, "linux-image-y", &nobody, &mut |m| {
             messages.push(m.to_string())
         });
         assert_eq!(messages, ["log check", "log install", "log linux-image-y"]);

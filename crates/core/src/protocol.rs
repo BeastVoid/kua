@@ -23,13 +23,13 @@ pub mod exit {
     pub const BUSY: i32 = 5;
     /// Changes need root.
     pub const NOT_ROOT: i32 = 6;
-    /// The user cancelled the download. Nothing was changed.
+    /// The user cancelled the check or the download. Nothing was changed.
     pub const CANCELLED: i32 = 7;
     /// The download failed. Nothing was changed.
     pub const DOWNLOAD_FAILED: i32 = 8;
 }
 
-/// The line that the app writes to the helper to stop the download.
+/// The line that the app writes to the helper to stop the check or the download.
 pub const CANCEL: &str = "cancel";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +92,7 @@ pub enum Message {
     /// What an installation downloads and writes to disk, in bytes, as the package
     /// manager says. Sent before the checks, for the app to show.
     Size { download: u64, installed: u64 },
-    /// The download starts. Until [`Self::Installing`] it can be cancelled.
+    /// The download starts, first of the lists of packages. Until [`Self::Installing`] it can be cancelled.
     Downloading,
     /// Everything is downloaded, and the system changes from now on.
     Installing,

@@ -9,6 +9,7 @@ use kua_core::Kernel;
 
 use crate::apt::{to_install, to_remove, APT_GET, DPKG_QUERY};
 use crate::download::{download, DownloadError};
+use crate::language::{in_language, system_language, ENV};
 use crate::{CommandRunner, SystemRunner};
 
 /// Options for every change. Nothing may ask a question, as nobody can answer, and an
@@ -48,6 +49,8 @@ pub struct AptChanger<R = SystemRunner> {
     /// The running kernel, as `uname -r` prints it.
     release: String,
     downloads: PathBuf,
+    /// The scripts of the packages write the boot menu in it.
+    language: String,
 }
 
 impl<R: CommandRunner> AptChanger<R> {
@@ -57,6 +60,7 @@ impl<R: CommandRunner> AptChanger<R> {
             runner,
             release: release.to_string(),
             downloads: downloads.to_path_buf(),
+            language: system_language(Path::new("/")),
         }
     }
 
@@ -152,7 +156,8 @@ impl<R: CommandRunner> AptChanger<R> {
     }
 
     fn run(&self, args: &[&str], progress: &mut dyn FnMut(&str)) -> Result<(), String> {
-        match self.runner.run_streaming(APT_GET, args, progress) {
+        let args = in_language(&self.language, APT_GET, args);
+        match self.runner.run_streaming(ENV, &args, progress) {
             Ok(true) => Ok(()),
             Ok(false) => Err("apt-get failed".to_string()),
             Err(error) => Err(error.to_string()),
@@ -189,6 +194,7 @@ mod tests {
 
     use kua_core::{BackendError, KernelVersion};
 
+    use crate::language::tests::real_command;
     use crate::CommandOutput;
 
     use super::*;
@@ -270,6 +276,7 @@ mod tests {
 
     impl CommandRunner for FakeSystem {
         fn run(&self, program: &str, args: &[&str]) -> Result<CommandOutput, BackendError> {
+            let (program, args) = real_command(program, args);
             let name = program.rsplit('/').next().unwrap();
             self.calls
                 .borrow_mut()

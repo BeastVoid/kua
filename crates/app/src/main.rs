@@ -6,7 +6,9 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
-use kua_backends::{backend_for, can_update_menu, is_root, Canceller, Grub, HelperClient, Outcome};
+use kua_backends::{
+    backend_for, can_update_menu, is_root, Canceller, Grub, HelperClient, Outcome, SystemRunner,
+};
 use kua_core::protocol::{Action, Message};
 use kua_core::{Family, Problem, System, Unsupported};
 use slint::{ModelRc, VecModel};
@@ -14,6 +16,7 @@ use slint::{ModelRc, VecModel};
 use crate::catalog::{Catalog, Row};
 use crate::change::{
     format_bytes, output_path, place, progress_line, save_output, without_amounts, Review,
+    LAST_CHANGE, LAST_CHECK,
 };
 
 slint::include_modules!();
@@ -94,7 +97,7 @@ fn load_kernels(window: &MainWindow, system: &System) {
     let Ok(family) = system.support else {
         return;
     };
-    let Some(backend) = backend_for(family) else {
+    let Some(backend) = backend_for(family, SystemRunner::default()) else {
         window.set_list_state(ListState::Unavailable);
         return;
     };
@@ -198,11 +201,18 @@ fn show_review(window: &MainWindow, review: &Review) {
     window.set_disk_size(disk.into());
 }
 
-/// Shows how a change ended, or why it could not start. The window only has short
-/// translated texts, so `output`, what the package manager printed, goes to a file.
-fn finish(window: &MainWindow, outcome: Outcome, mut output: Vec<String>) {
+/// Shows how a change ended, or why the check before it failed, without `output`. The window
+/// only has short translated texts, so what the package manager printed goes to a file.
+fn finish(window: &MainWindow, outcome: Outcome, output: Option<Vec<String>>) {
+    // A failed check must not replace the output of the last change.
+    let (what, file) = match output {
+        Some(_) => ("change", LAST_CHANGE),
+        None => ("check", LAST_CHECK),
+    };
+    let checked_only = output.is_none();
+    let mut output = output.unwrap_or_default();
     let failure = match &outcome {
-        Outcome::Failed(reason) => Some(format!("The change failed: {reason}")),
+        Outcome::Failed(reason) => Some(format!("The {what} failed: {reason}")),
         Outcome::DownloadFailed(reason) => Some(format!("The download failed: {reason}")),
         _ => None,
     };
@@ -211,7 +221,7 @@ fn finish(window: &MainWindow, outcome: Outcome, mut output: Vec<String>) {
         output.push(text.clone());
     }
     if outcome == Outcome::Done || failure.is_some() {
-        let path = output_path(|name| std::env::var(name).ok());
+        let path = output_path(file, |name| std::env::var(name).ok());
         let saved = path.filter(|path| match save_output(path, &output) {
             Ok(()) => true,
             Err(error) => {
@@ -231,6 +241,7 @@ fn finish(window: &MainWindow, outcome: Outcome, mut output: Vec<String>) {
         Outcome::Missing => Ending::Missing,
         Outcome::DownloadCancelled => Ending::DownloadCancelled,
         Outcome::DownloadFailed(_) => Ending::DownloadFailed,
+        Outcome::Failed(_) if checked_only => Ending::CheckFailed,
         Outcome::Failed(_) => Ending::Failed,
         // The reasons were shown already, so only the end is left.
         Outcome::Refused => Ending::Failed,
@@ -239,39 +250,11 @@ fn finish(window: &MainWindow, outcome: Outcome, mut output: Vec<String>) {
     window.set_step(Step::Finished);
 }
 
-/// Asks the helper what the checks say, which needs no password.
-fn start_check(window: &MainWindow, pending: Pending, version: String) {
-    window.set_target_version(version.into());
-    window.set_target_package(pending.package.clone().into());
-    show_review(window, &Review::default());
-    window.set_progress_line("".into());
-    window.set_step(Step::Checking);
-
-    let window = window.as_weak();
-    std::thread::spawn(move || {
-        let mut review = Review::default();
-        let outcome =
-            HelperClient::default().check(pending.action, &pending.package, &mut |message| {
-                review.add(message)
-            });
-        let _ = window.upgrade_in_event_loop(move |window| {
-            show_review(&window, &review);
-            match outcome {
-                Outcome::Done => window.set_step(Step::Confirm),
-                Outcome::Refused => window.set_step(Step::Blocked),
-                other => finish(&window, other, Vec::new()),
-            }
-        });
-    });
-}
-
-/// Makes the change, as the helper asks for a password and can take minutes.
-fn start_change(window: &MainWindow, pending: Pending) {
-    window.set_progress_line("".into());
-    window.set_downloading(false);
-    window.set_cancelling(false);
+/// Lets the button of the dialog cancel what runs now.
+fn allow_cancel(window: &MainWindow) -> Canceller {
     let canceller = Canceller::default();
-    window.on_cancel_download({
+    window.set_cancelling(false);
+    window.on_cancel_running({
         let canceller = canceller.clone();
         let window = window.as_weak();
         move || {
@@ -281,6 +264,48 @@ fn start_change(window: &MainWindow, pending: Pending) {
             }
         }
     });
+    canceller
+}
+
+/// Asks the helper what the checks say, which needs no password.
+fn start_check(window: &MainWindow, pending: Pending, version: String) {
+    window.set_target_version(version.into());
+    window.set_target_package(pending.package.clone().into());
+    show_review(window, &Review::default());
+    window.set_progress_line("".into());
+    let canceller = allow_cancel(window);
+    window.set_step(Step::Checking);
+
+    let window = window.as_weak();
+    std::thread::spawn(move || {
+        let mut review = Review::default();
+        let outcome = HelperClient::default().check(
+            pending.action,
+            &pending.package,
+            &canceller,
+            &mut |message| review.add(message),
+        );
+        let _ = window.upgrade_in_event_loop(move |window| {
+            // Also if the check ended right before.
+            if window.get_cancelling() {
+                window.set_step(Step::Idle);
+                return;
+            }
+            show_review(&window, &review);
+            match outcome {
+                Outcome::Done => window.set_step(Step::Confirm),
+                Outcome::Refused => window.set_step(Step::Blocked),
+                other => finish(&window, other, None),
+            }
+        });
+    });
+}
+
+/// Makes the change, as the helper asks for a password and can take minutes.
+fn start_change(window: &MainWindow, pending: Pending) {
+    window.set_progress_line("".into());
+    window.set_downloading(false);
+    let canceller = allow_cancel(window);
     window.set_step(Step::Running);
 
     let window = window.as_weak();
@@ -327,7 +352,7 @@ fn start_change(window: &MainWindow, pending: Pending) {
                 let warns = |problem| review.warnings.contains(&problem);
                 window.set_not_in_menu(warns(Problem::NotInBootMenu));
                 window.set_still_in_menu(warns(Problem::StillInBootMenu));
-                finish(&window, other, output);
+                finish(&window, other, Some(output));
             }
         });
     });
@@ -404,7 +429,9 @@ fn main() -> Result<(), slint::PlatformError> {
             start_change(&window, request);
         }
     });
-    window.set_can_update_menu(can_update_menu(Path::new("/")));
+    // The other distros update it by themselves.
+    let updates_menu = system.support == Ok(Family::Pacman) && can_update_menu(Path::new("/"));
+    window.set_can_update_menu(updates_menu);
     window.on_update_menu({
         let window = window.as_weak();
         move || {

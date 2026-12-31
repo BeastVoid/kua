@@ -1,13 +1,13 @@
 //! Kernels on Fedora, with `dnf5`.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kua_core::{Backend, BackendError, InstallPlan, InstallSize, Kernel, KernelVersion};
 
 use crate::apt::checked;
 use crate::dnf_plan::Plan;
-use crate::{CommandRunner, SystemRunner};
+use crate::{CommandOutput, CommandRunner, SystemRunner};
 
 // Absolute paths, so that `PATH` cannot replace the programs.
 pub(crate) const DNF: &str = "/usr/bin/dnf5";
@@ -15,6 +15,41 @@ pub(crate) const RPM: &str = "/usr/bin/rpm";
 
 /// The first list of packages is a big download.
 const TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// `dnf5` waits many minutes for a network that does not answer, whatever its settings say. So
+/// what uses the network is stopped after a minute, if there is something else to try.
+const LIMIT: &str = "/usr/bin/timeout";
+const LIMIT_OPTIONS: [&str; 3] = ["--signal=INT", "--kill-after=5", "60"];
+const LIMIT_TIME: Duration = Duration::from_secs(60);
+
+/// Runs `dnf5` for a minute at most.
+fn run_limited(runner: &dyn CommandRunner, args: &[&str]) -> Result<CommandOutput, BackendError> {
+    let mut all = LIMIT_OPTIONS.to_vec();
+    all.push(DNF);
+    all.extend(args);
+    let start = Instant::now();
+    let output = runner.run(LIMIT, &all);
+    if output.is_err() || start.elapsed() >= LIMIT_TIME {
+        forget_unfinished(runner);
+    }
+    output
+}
+
+/// Runs `dnf5`, which the user can cancel.
+fn run_dnf(runner: &dyn CommandRunner, args: &[&str]) -> Result<CommandOutput, BackendError> {
+    let output = runner.run(DNF, args);
+    if output.is_err() {
+        forget_unfinished(runner);
+    }
+    output
+}
+
+/// Cleans up after a `dnf5` that was stopped. It can leave half of a file that it makes from the
+/// lists of packages, and then every `dnf5` fails until the next refresh. It makes the file again
+/// from what was downloaded.
+pub(crate) fn forget_unfinished(runner: &dyn CommandRunner) {
+    // If this fails too, the next refresh helps.
+    let _ = runner.run_anyway(DNF, &["clean", "dbcache"]);
+}
 
 /// The package that has the image of a kernel, for each flavour.
 const IMAGES: [(&str, &str); 2] = [("", "kernel-core"), ("debug", "kernel-debug-core")];
@@ -56,9 +91,9 @@ pub struct DnfBackend<R = SystemRunner> {
     runner: R,
 }
 
-impl Default for DnfBackend {
-    fn default() -> Self {
-        Self::new(SystemRunner::default().with_timeout(TIMEOUT))
+impl DnfBackend {
+    pub fn for_system(runner: SystemRunner) -> Self {
+        Self::new(runner.with_timeout(TIMEOUT))
     }
 }
 
@@ -76,7 +111,7 @@ impl<R: CommandRunner> Backend for DnfBackend<R> {
     }
 
     fn available(&self) -> Result<Vec<Kernel>, BackendError> {
-        let ask = |cache: &str| {
+        let ask = |cache: &str, limited: bool| {
             let format = "%{name}-%{version}-%{release}.%{arch}\\n";
             let args = [
                 "repoquery",
@@ -88,12 +123,16 @@ impl<R: CommandRunner> Backend for DnfBackend<R> {
                 IMAGES[0].1,
                 IMAGES[1].1,
             ];
-            checked(DNF, self.runner.run(DNF, &args)?)
+            let run = if limited { run_limited } else { run_dnf };
+            checked(DNF, run(&self.runner, &args)?)
         };
         // Each user has an own copy of the package lists, and Fedora only offers the newest
         // update. Without a refresh, root may not know a kernel that the user sees. If that
-        // fails, as without a network, the old lists are better than none.
-        let output = ask("--refresh").or_else(|_| ask("--cacheonly"))?;
+        // fails, as without a network, the old lists are better than none. Without old ones, the
+        // download gets all the time it needs.
+        let output = ask("--refresh", true)
+            .or_else(|_| ask("--cacheonly", false))
+            .or_else(|_| ask("--refresh", false))?;
         Ok(newest_first(&output))
     }
 
@@ -121,7 +160,7 @@ impl<R: CommandRunner> Backend for DnfBackend<R> {
         let mut args = vec!["repoquery", "--cacheonly", "--available", "--qf", format];
         args.push("--");
         args.extend(plan.install.iter().map(String::as_str));
-        let sizes = checked(DNF, self.runner.run(DNF, &args)?)?;
+        let sizes = checked(DNF, run_dnf(&self.runner, &args)?)?;
         Ok(Some(InstallPlan {
             size: sum_sizes(&sizes)?,
             upgrades: plan.upgrade,
@@ -223,10 +262,9 @@ pub(crate) fn to_install(
         wanted.truncate(1);
     }
     wanted.retain(|name| *name != kernel.package);
-    // It has no files, only what pulls the headers in. Nobara keeps one for all kernels, so
-    // an older kernel would downgrade it, and that is refused.
+    // An older kernel would downgrade it, and that is refused.
     if KernelVersion::parse(running).is_some_and(|running| kernel.version < running) {
-        wanted.retain(|name| !name.contains("-devel-matched-"));
+        wanted.retain(|name| !is_shared(name));
     }
 
     let mut packages = vec![kernel.package.clone()];
@@ -237,7 +275,7 @@ pub(crate) fn to_install(
     let mut args = vec!["repoquery", "--cacheonly", "--available", "--qf", format];
     args.push("--");
     args.extend(wanted.iter().map(String::as_str));
-    let offered = checked(DNF, runner.run(DNF, &args)?)?;
+    let offered = checked(DNF, run_dnf(runner, &args)?)?;
     packages.extend(
         wanted
             .into_iter()
@@ -272,6 +310,63 @@ pub(crate) struct Removal {
     pub own: Vec<String>,
     /// Packages that would go too, as they need one of those.
     pub others: Vec<String>,
+    /// The shared package of another kernel, which takes the place of the one in `own`.
+    pub moved: Option<String>,
+}
+
+/// Whether it is `kernel-devel-matched` or the one of the debug kernels. It has no files, only
+/// what brings the headers of each new kernel. All kernels share one, so another kernel must get
+/// it when its own is removed. On Nobara `akmods` even needs it.
+fn is_shared(name: &str) -> bool {
+    name.contains("-devel-matched-")
+}
+
+/// The arguments that remove `own`, and install `moved` in the same step.
+pub(crate) fn removal_args<'a>(
+    options: &[&'a str],
+    own: &'a [String],
+    moved: Option<&'a str>,
+) -> Vec<&'a str> {
+    let own = own.iter().map(String::as_str);
+    let mut args = vec![if moved.is_some() { "do" } else { "remove" }];
+    args.extend(options);
+    args.push(REMOVE_OPTION);
+    if let Some(package) = moved {
+        args.extend([INSTALL_OPTIONS[0], "--action=remove"]);
+        args.extend(own.filter(|name| !is_shared(name)));
+        args.extend(["--action=install", package]);
+    } else {
+        args.push("--");
+        args.extend(own);
+    }
+    args
+}
+
+/// The shared package for the newest other kernel of the same flavour that has its headers, if
+/// `own` has one.
+fn to_move(
+    runner: &dyn CommandRunner,
+    kernel: &Kernel,
+    own: &[String],
+) -> Result<Option<String>, BackendError> {
+    if !own.iter().any(|name| is_shared(name)) {
+        return Ok(None);
+    }
+    let args = ["-qa", "--qf", RPM_NAME, "--", "kernel*"];
+    let installed = checked(RPM, runner.run(RPM, &args)?)?;
+    let flavour = |package: &str| split(package).map(|(flavour, _)| flavour);
+    Ok(newest_first(&installed)
+        .iter()
+        .filter(|other| other.package != kernel.package)
+        .filter(|other| flavour(&other.package) == flavour(&kernel.package))
+        .find_map(|other| {
+            // The last ones of `KINDS`.
+            let [.., headers, shared] = &kinds_of(&other.package)[..] else {
+                return None;
+            };
+            let has_headers = installed.lines().any(|name| name == headers);
+            has_headers.then(|| shared.clone())
+        }))
 }
 
 /// Simulates the removal of `kernel`. It waits for another `dnf5` that is running.
@@ -280,23 +375,65 @@ pub(crate) fn to_remove(
     kernel: &Kernel,
 ) -> Result<Removal, BackendError> {
     let own = packages_of(runner, &kernel.package)?;
-    // Without the protection `dnf5` also tells what needs the running kernel. The safety
-    // checks refuse that one, and the real removal keeps the protection.
-    let unprotected = "--setopt=protect_running_kernel=0";
-    let mut args = vec!["remove", "--assumeno", REMOVE_OPTION, unprotected, "--"];
-    args.extend(own.iter().map(String::as_str));
-    let plan = simulate(runner, &args)?;
-    let mut others = plan.remove;
-    // A removal has nothing to install.
-    others.extend(plan.install);
-    others.retain(|name| !own.contains(name));
-    Ok(Removal { own, others })
+    if let Some(package) = to_move(runner, kernel, &own)? {
+        let args = removal_args(&SIMULATED_REMOVAL, &own, Some(&package));
+        // It needs the lists of packages. If it does not work, the kernel can go without it.
+        let plan = match run_limited(runner, &args) {
+            Err(BackendError::Cancelled) => return Err(BackendError::Cancelled),
+            output => output.and_then(plan_of),
+        };
+        if plan.is_ok_and(|plan| others_of(plan, &own, Some(&package)).is_empty()) {
+            return Ok(Removal {
+                own,
+                others: Vec::new(),
+                moved: Some(package),
+            });
+        }
+    }
+    to_remove_only(runner, own)
 }
 
-/// Runs `dnf5` with `--assumeno`. It exits with an error both when the answer is no and when
-/// the change is not possible, so its list of changes tells which.
+/// Simulates the removal of the packages `own` of a kernel, without a change of others.
+pub(crate) fn to_remove_only(
+    runner: &dyn CommandRunner,
+    own: Vec<String>,
+) -> Result<Removal, BackendError> {
+    let plan = simulate(runner, &removal_args(&SIMULATED_REMOVAL, &own, None))?;
+    Ok(Removal {
+        others: others_of(plan, &own, None),
+        own,
+        moved: None,
+    })
+}
+
+/// Downloads the shared package before a removal, as that must not wait for the network. The lists
+/// of packages of the simulation are used.
+pub(crate) fn download_moved(runner: &dyn CommandRunner, own: &[String], package: &str) -> bool {
+    let options = ["--downloadonly", "-y", "--setopt=cacheonly=metadata"];
+    let args = removal_args(&options, own, Some(package));
+    run_limited(runner, &args).is_ok_and(|output| output.success)
+}
+
+/// Without the protection `dnf5` also tells what needs the running kernel. The safety checks
+/// refuse that one, and the real removal keeps the protection.
+const SIMULATED_REMOVAL: [&str; 2] = ["--assumeno", "--setopt=protect_running_kernel=0"];
+
+/// What a removal of `own` would change besides them and `moved`.
+fn others_of(plan: Plan, own: &[String], moved: Option<&String>) -> Vec<String> {
+    let mut others = plan.remove;
+    // A removal has nothing else to install.
+    others.extend(plan.install);
+    others.retain(|name| !own.contains(name) && Some(name) != moved);
+    others
+}
+
 fn simulate(runner: &dyn CommandRunner, args: &[&str]) -> Result<Plan, BackendError> {
-    let output = runner.run(DNF, args)?;
+    plan_of(run_dnf(runner, args)?)
+}
+
+/// What `dnf5` printed with `--assumeno`. It exits with an error both when the answer is no and
+/// when the change is not possible, so its list of changes tells which.
+fn plan_of(output: CommandOutput) -> Result<Plan, BackendError> {
     if let Some(plan) = Plan::parse(&output.stdout) {
         return Ok(plan);
     }
@@ -431,7 +568,12 @@ kernel-7.2.11-300.fc45.x86_64
             (&["--refresh"], output(false, "", "Usable URL not found")),
             (&["--cacheonly"], ok(NEW)),
         ];
-        assert_eq!(packages(&backend(answers).available().unwrap()), [NEW]);
+        let offline = backend(answers);
+        assert_eq!(packages(&offline.available().unwrap()), [NEW]);
+        // A network that does not answer must not hold it for long.
+        let calls = offline.runner.calls.borrow();
+        assert!(calls[0].starts_with("--signal=INT --kill-after=5 60 /usr/bin/dnf5 repoquery"));
+        assert_eq!(calls.len(), 2);
 
         let failed = || output(false, "", "no cache");
         let answers: Vec<(&'static [&'static str], _)> =
@@ -650,6 +792,123 @@ Transaction Summary:
                 "virtualbox-guest-additions-7.2.16-1.fc45.x86_64".to_string()
             ])
         );
+    }
+
+    /// From Nobara 44, where `akmods` needs the only `kernel-devel-matched`.
+    const SHARED: &str = "\
+kernel-core-7.3.8-201.nobara.fc44.x86_64
+kernel-devel-7.3.8-201.nobara.fc44.x86_64
+kernel-core-7.3.10-200.nobara.fc44.x86_64
+kernel-devel-7.3.10-200.nobara.fc44.x86_64
+kernel-devel-matched-7.3.10-200.nobara.fc44.x86_64
+kernel-core-7.3.9-200.nobara.fc44.x86_64
+";
+    const BLOCKED: &str = "\
+Removing:
+ kernel-core          x86_64 0:7.3.10-200.nobara.fc44 nobara 29.7 MiB
+ kernel-devel         x86_64 0:7.3.10-200.nobara.fc44 nobara 88.8 MiB
+ kernel-devel-matched x86_64 0:7.3.10-200.nobara.fc44 nobara  0.0   B
+Removing dependent packages:
+ kernel-core          x86_64 0:7.3.8-201.nobara.fc44  nobara 29.7 MiB
+
+Transaction Summary:
+";
+    const MOVED: &str = "\
+Removing:
+ kernel-core          x86_64 0:7.3.10-200.nobara.fc44 nobara 29.7 MiB
+ kernel-devel         x86_64 0:7.3.10-200.nobara.fc44 nobara 88.8 MiB
+Downgrading:
+ kernel-devel-matched x86_64 0:7.3.8-201.nobara.fc44  nobara  0.0   B
+   replacing kernel-devel-matched x86_64 0:7.3.10-200.nobara.fc44 nobara 0.0 B
+
+Transaction Summary:
+";
+
+    #[test]
+    fn gives_the_shared_package_to_another_kernel() {
+        let remove = |moving: CommandOutput| {
+            let backend = backend(vec![
+                (&["-qa"], ok(SHARED)),
+                (&["remove", "--assumeno"], simulated(BLOCKED)),
+                (&["do", "--assumeno"], moving),
+            ]);
+            let kernel = kernel("kernel-core-7.3.10-200.nobara.fc44.x86_64");
+            let removal = to_remove(&backend.runner, &kernel).unwrap();
+            let calls = backend.runner.calls.borrow();
+            // 7.3.9 is newer, but has no headers.
+            assert!(
+                calls[2].ends_with(
+                    "--action=remove kernel-core-7.3.10-200.nobara.fc44.x86_64 \
+                     kernel-devel-7.3.10-200.nobara.fc44.x86_64 \
+                     --action=install kernel-devel-matched-7.3.8-201.nobara.fc44.x86_64"
+                ),
+                "{calls:?}"
+            );
+            removal
+        };
+        let removal = remove(simulated(MOVED));
+        assert!(removal.others.is_empty());
+        let moved = "kernel-devel-matched-7.3.8-201.nobara.fc44.x86_64";
+        assert_eq!(removal.moved.as_deref(), Some(moved));
+
+        // It is not offered any more, or something else would change too.
+        let more = MOVED.replace(
+            "Downgrading:",
+            " bash x86_64 0:5.3-1 nobara 1.0 B\nDowngrading:",
+        );
+        for answer in [output(false, "", "No match for argument"), simulated(&more)] {
+            let removal = remove(answer);
+            assert_eq!(removal.others, ["kernel-core-7.3.8-201.nobara.fc44.x86_64"]);
+            assert_eq!(removal.moved, None);
+        }
+    }
+
+    #[test]
+    fn debug_kernels_share_a_package_too() {
+        let debug = |version: &str| format!("kernel-debug-devel-matched-{version}.fc45.x86_64");
+        let installed = SHARED.to_string()
+            + &["7.3.11-300", "7.2.11-300"]
+                .map(|v| {
+                    format!(
+                        "kernel-debug-core-{v}.fc45.x86_64\nkernel-debug-devel-{v}.fc45.x86_64\n"
+                    )
+                })
+                .concat()
+            + &debug("7.3.11-300");
+        let offered = debug("7.2.11-300");
+        let backend = backend(vec![
+            (&["-qa"], ok(&installed)),
+            (&["repoquery"], ok(&offered)),
+        ]);
+        let new = kernel("kernel-debug-core-7.3.11-300.fc45.x86_64");
+        let own = packages_of(&backend.runner, &new.package).unwrap();
+        // Not the package of the normal kernels.
+        assert_eq!(to_move(&backend.runner, &new, &own).unwrap(), Some(offered));
+
+        let old = kernel("kernel-debug-core-7.2.11-300.fc45.x86_64");
+        let running = "7.3.11-300.fc45.x86_64+debug";
+        let packages = to_install(&backend.runner, &old, running).unwrap();
+        assert_eq!(packages, [old.package]);
+    }
+
+    /// `dnf5` is stopped in the middle, as by the user.
+    struct Stopped(RefCell<Vec<String>>);
+
+    impl CommandRunner for Stopped {
+        fn run(&self, _program: &str, args: &[&str]) -> Result<CommandOutput, BackendError> {
+            self.0.borrow_mut().push(args.join(" "));
+            Err(BackendError::Cancelled)
+        }
+    }
+
+    #[test]
+    fn cleans_up_after_a_stopped_command() {
+        let backend = DnfBackend::new(Stopped(RefCell::default()));
+        assert_eq!(backend.available(), Err(BackendError::Cancelled));
+        let calls = backend.runner.0.borrow();
+        assert!(calls[0].contains("repoquery --refresh"));
+        assert_eq!(calls[1], "clean dbcache");
+        assert_eq!(calls.last().unwrap(), "clean dbcache");
     }
 
     #[test]

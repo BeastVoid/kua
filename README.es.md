@@ -39,7 +39,7 @@ Las máquinas virtuales funcionan.
 
 ## Descarga
 
-Descarga la última versión estable desde la
+Descarga la última versión desde la
 [página de versiones de GitHub](https://github.com/BeastVoid/kua/releases).
 Funciona en sistemas x86_64 como Ubuntu 22.04, Linux Mint 21, Debian 12, Fedora 45 y versiones
 posteriores.
@@ -188,14 +188,15 @@ depende del kernel más nuevo. Las cabeceras que comparten varias variantes se q
 `sudo apt autoremove` las elimina cuando ningún kernel las necesita.
 
 Antes de una instalación, el ayudante pregunta a `apt` cuánto hay que descargar y cuánto ocupa en el
-disco, y comprueba con eso el espacio libre. Un cambio continúa aunque cierres KUA o pulses Ctrl+C en su
-terminal, porque detenerlo a medias puede dejar un kernel que no arranca.
+disco, y comprueba con eso el espacio libre. Una vez que empieza, un cambio continúa
+aunque cierres KUA o pulses Ctrl+C en su terminal, porque detenerlo a medias puede dejar un kernel que no arranca.
 
 #### Los dos pasos de una instalación
 
 Primero se descarga todo, lo que no cambia nada: puedes cancelarlo, y una conexión que falla o se corta no
-causa daños. Después KUA instala lo descargado, y eso no se puede cancelar. El gestor de paquetes comprueba
-los paquetes: `apt` con los hashes de sus listas firmadas, y `dnf` y `pacman` con la firma de cada paquete.
+causa daños. Cerrar KUA también lo cancela. Después KUA instala lo descargado, y eso no se puede cancelar.
+
+El gestor de paquetes comprueba los paquetes: `apt` con los hashes de sus listas firmadas, y `dnf` y `pacman` con la firma de cada paquete.
 KUA nunca desactiva eso. Una descarga sin conexión puede tardar minutos en darse por vencida, porque `dnf`
 prueba todos los servidores.
 
@@ -214,10 +215,11 @@ del initramfs, así que KUA comprueba que los archivos del kernel nuevo estén e
 descarta una actualización que esté esperando al próximo reinicio.
 
 En Nobara, KUA no muestra ni cambia los kernels `kernel-eac`, hechos para juegos con Easy Anti-Cheat.
-Nobara los actualiza, y puede elegirlos para que arranquen por defecto. Además, Nobara tiene un único paquete
-`kernel-devel-matched`, que su `akmods` necesita, así que no se puede eliminar el kernel de esa versión, y KUA
-dice que otros paquetes lo necesitan. Para eliminar ese kernel, pasa antes el paquete a otro que esté
-instalado: `sudo dnf install kernel-devel-matched-<versión del otro kernel>`.
+Nobara los actualiza, y puede elegirlos para que arranquen por defecto.
+
+Todos los kernels instalados comparten un paquete `kernel-devel-matched`, que trae las cabeceras de cada
+kernel nuevo. Cuando KUA elimina el kernel de su versión, cambia el paquete por el de otro kernel
+instalado, lo que es una descarga pequeña.
 
 #### Con `pacman`
 
@@ -234,9 +236,10 @@ sistema completo: hazlo con `sudo pacman -Syu`.
   su paquete con la versión nueva, y no lo elimina.
 - `pacman` no avisa si falla el initramfs o el menú de arranque, así que KUA comprueba los archivos del
   kernel y el menú. Con GRUB, Arch no actualiza el menú por sí solo, y este puede seguir iniciando un kernel
-  que eliminaste. KUA te lo dice después del cambio, y su botón "Actualizar el menú de arranque" vuelve a
-  crear el menú. Se pierden los cambios hechos a mano en ese archivo, y el anterior se guarda como
-  `/boot/grub/grub.cfg.kua-old`. Para hacerlo tú: `sudo grub-mkconfig -o /boot/grub/grub.cfg`.
+  que eliminaste. KUA te lo dice después del cambio, y su botón "Actualizar el menú de arranque", que
+  también está debajo de los kernels instalados, vuelve a crear el menú. Se pierden los cambios hechos a mano
+  en ese archivo, y el menú que los tenía se guarda como `/boot/grub/grub.cfg.kua-old`. Para hacerlo tú:
+  `sudo grub-mkconfig -o /boot/grub/grub.cfg`.
 - Los controladores cuyo nombre no depende del kernel, como `nvidia-open`, no se instalan para el nuevo. Usa
   el paquete `-dkms` del controlador, con las cabeceras de cada kernel.
 - Si `pacman` se detuvo a medias, deja el archivo `/var/lib/pacman/db.lck`, y todos los cambios fallan. KUA
@@ -245,6 +248,7 @@ sistema completo: hazlo con `sudo pacman -Syu`.
 #### Los registros
 
 Lo que mostró el gestor de paquetes en el último cambio está en `~/.local/state/kua/last-change.log`.
+Si falla la comprobación anterior a un cambio, el motivo está en `last-check.log`, en la misma carpeta.
 
 Solo root puede leer el registro del ayudante. Cada cambio escribe una línea `start` antes de hacerse, y
 una línea `end` con el resultado después. Si no se puede escribir la línea `start`, el cambio no se hace.

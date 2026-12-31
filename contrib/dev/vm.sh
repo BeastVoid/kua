@@ -163,7 +163,8 @@ change_pacman() {
     local kernel=$1 before folder left
     before=$(installed)
     ! is_installed "$kernel" || fail "$kernel is installed already"
-    "$BIN/kua-helper" check install "$kernel" || fail "the check of the installation"
+    # It would read the password, as it waits for the app to cancel.
+    "$BIN/kua-helper" check install "$kernel" </dev/null || fail "the check of the installation"
 
     become_root
     mkdir -p "$RUN"
@@ -200,7 +201,8 @@ change() {
     number=$(sed -E 's/^([0-9.]+-[0-9]+).*/\1/' <<<"$release")
     before=$(installed)
     ! is_installed "$kernel" || fail "$kernel is installed already"
-    "$BIN/kua-helper" check install "$kernel" || fail "the check of the installation"
+    # It would read the password, as it waits for the app to cancel.
+    "$BIN/kua-helper" check install "$kernel" </dev/null || fail "the check of the installation"
 
     become_root
     mkdir -p "$RUN"

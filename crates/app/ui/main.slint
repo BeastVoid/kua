@@ -29,6 +29,8 @@ export enum Ending {
     missing,
     download-cancelled,
     download-failed,
+    // Only the check before the change, so nothing was tried.
+    check-failed,
     failed,
 }
 
@@ -56,7 +58,7 @@ export struct Notice {
     kind: ProblemKind,
     // Only for needed by and upgrades: the names of the packages.
     packages: string,
-    // Only for low space: where, and how much is free and needed.
+    // Only for low space: where, or empty for / and /boot, and how much is free and needed.
     place: string,
     free: string,
     needed: string,
@@ -349,7 +351,7 @@ component NoticeList inherits VerticalLayout {
             return @tr("This version is already installed.");
         }
         if (notice.kind == ProblemKind.low-space) {
-            return @tr("{} has {} free, but {} are needed.", notice.place, notice.free, notice.needed);
+            return @tr("{} has {} free, but {} are needed.", notice.place != "" ? notice.place : @tr("/ and /boot"), notice.free, notice.needed);
         }
         if (notice.kind == ProblemKind.needed-by) {
             return @tr("Other packages need this kernel: {}. They usually need the newest one.", notice.packages);
@@ -525,7 +527,7 @@ export component MainWindow inherits Window {
     in property <string> download-size;
     in property <string> disk-size;
     in property <string> progress-line;
-    // Only the download runs, which can be cancelled, and it was.
+    // Only the download runs, which can be cancelled as the check can, and one of them was.
     in property <bool> downloading;
     in property <bool> cancelling;
     in property <Ending> ending;
@@ -539,7 +541,7 @@ export component MainWindow inherits Window {
     in property <string> output-path;
     callback request-change(Change, string, string);
     callback confirm-change();
-    callback cancel-download();
+    callback cancel-running();
     callback update-menu();
     callback close-dialog();
     // The texts of the dialog that depend on the change.
@@ -548,17 +550,21 @@ export component MainWindow inherits Window {
         : root.change == Change.remove ? @tr("Remove this kernel?")
         : root.change == Change.set-default ? @tr("Start this kernel by default?")
         : root.change == Change.start-once ? @tr("Start this kernel once?")
+        : root.change == Change.update-menu ? @tr("Update the boot menu?")
         : @tr("Always start the newest kernel?");
     private property <string> explanation:
         root.change == Change.set-default ? @tr("New kernels will not start by themselves until you set another default or choose the newest one again.")
         : root.change == Change.start-once ? @tr("It starts on the next restart only. After that the usual kernel starts again.")
         : root.change == Change.always-newest ? @tr("What you chose to start is forgotten. The settings of the system count again, which normally start the newest kernel.")
+        : root.change == Change.update-menu ? root.menu-explanation
         : "";
+    private property <string> menu-explanation: @tr("KUA can update it now. Changes made by hand in /boot/grub/grub.cfg are lost, and a copy of the old file is kept as grub.cfg.kua-old.");
     private property <string> confirm-text:
         root.change == Change.install ? @tr("Install")
         : root.change == Change.remove ? @tr("Remove")
         : root.change == Change.set-default ? @tr("Set as default")
         : root.change == Change.start-once ? @tr("Start once")
+        : root.change == Change.update-menu ? @tr("Update the boot menu")
         : @tr("Always the newest");
     private property <string> running-title:
         root.downloading && root.cancelling ? @tr("Cancelling...")
@@ -718,6 +724,19 @@ export component MainWindow inherits Window {
                 }
             }
 
+            // The distro does not do it, as with GRUB on Arch.
+            if root.current-tab == 0 && root.can-update-menu: HorizontalLayout {
+                alignment: start;
+
+                Button {
+                    text: @tr("Update the boot menu");
+                    enabled: root.active;
+                    clicked => {
+                        root.request-change(Change.update-menu, "", "");
+                    }
+                }
+            }
+
             if root.current-tab == 1: VerticalLayout {
                 spacing: 6px;
 
@@ -758,7 +777,8 @@ export component MainWindow inherits Window {
         width: parent.width;
         height: parent.height;
         title:
-            root.step == Step.checking ? @tr("Checking...")
+            root.step == Step.checking && root.cancelling ? @tr("Cancelling...")
+            : root.step == Step.checking ? @tr("Checking...")
             : root.step == Step.confirm ? root.question
             : root.step == Step.blocked ? @tr("This change is blocked")
             : root.step == Step.running ? root.running-title
@@ -767,6 +787,7 @@ export component MainWindow inherits Window {
             : root.ending == Ending.download-failed ? @tr("The download failed")
             : root.ending == Ending.not-authorized ? @tr("Not allowed")
             : root.ending == Ending.busy ? @tr("Busy")
+            : root.ending == Ending.check-failed ? @tr("The check failed")
             : @tr("The change failed");
 
         if root.step != Step.checking && root.change != Change.always-newest && root.change != Change.update-menu: VerticalLayout {
@@ -859,7 +880,7 @@ export component MainWindow inherits Window {
         }
 
         if root.offers-menu: Text {
-            text: @tr("KUA can update it now. Changes made by hand in /boot/grub/grub.cfg are lost, and a copy of the old file is kept as grub.cfg.kua-old.");
+            text: root.menu-explanation;
             wrap: word-wrap;
             color: Palette.foreground;
         }
@@ -875,14 +896,14 @@ export component MainWindow inherits Window {
             }
         }
 
-        if root.step == Step.running && root.downloading: HorizontalLayout {
+        if root.step == Step.checking || (root.step == Step.running && root.downloading): HorizontalLayout {
             alignment: end;
 
             Button {
                 text: @tr("Cancel");
                 enabled: !root.cancelling;
                 clicked => {
-                    root.cancel-download();
+                    root.cancel-running();
                 }
             }
         }
