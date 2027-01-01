@@ -1,14 +1,14 @@
 # Maintainer: BeastVoid <https://github.com/BeastVoid/kua>
 #
-# The package for the AUR. It compiles the source of a release. To publish a version, change
-# `pkgver`, and run in a copy of this folder, on Arch:
+# The package for Arch and derived distros. It compiles the source of a release. Run in this folder:
 #
-#   updpkgsums                              put the checksum of the source here
-#   makepkg --syncdeps --cleanbuild         try it out
-#   makepkg --printsrcinfo > .SRCINFO       the AUR needs this file too
+#   makepkg --syncdeps --install
+#
+# It is not in the AUR. Each release changes `pkgver`. The checksum is not known before the release is
+# published, and the source comes from the same place as this file.
 
 pkgname=kua
-pkgver=0.4.0
+pkgver=0.4.1
 pkgrel=1
 pkgdesc='Kernel Upgrade App: install and remove Linux kernels'
 arch=('x86_64')

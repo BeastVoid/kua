@@ -3,7 +3,7 @@ members = ["crates/core", "crates/backends", "crates/helper", "crates/app"]
 resolver = "2"
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 # What the dependencies need, today `parlance` of Slint. Older versions stop at once
 # with a clear message. Dependabot updates can raise it.
