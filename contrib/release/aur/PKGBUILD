@@ -1,0 +1,52 @@
+# Maintainer: BeastVoid <https://github.com/BeastVoid/kua>
+#
+# The package for the AUR. It compiles the source of a release. To publish a version, change
+# `pkgver`, and run in a copy of this folder, on Arch:
+#
+#   updpkgsums                              put the checksum of the source here
+#   makepkg --syncdeps --cleanbuild         try it out
+#   makepkg --printsrcinfo > .SRCINFO       the AUR needs this file too
+
+pkgname=kua
+pkgver=0.4.0
+pkgrel=1
+pkgdesc='Kernel Upgrade App: install and remove Linux kernels'
+arch=('x86_64')
+url='https://github.com/BeastVoid/kua'
+license=('GPL-3.0-or-later')
+# The ones for the window are only loaded when it opens, so no tool finds them.
+depends=('fontconfig' 'glibc' 'hicolor-icon-theme' 'libgcc' 'libx11' 'libxcursor' 'libxi'
+         'libxkbcommon' 'libxkbcommon-x11' 'pacman' 'polkit' 'wayland')
+makedepends=('cargo' 'pkgconf')
+optdepends=('libglvnd: draw the window with the graphics card')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+}
+
+build() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+    cargo build --frozen --release -p kua -p kua-helper
+}
+
+check() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+    cargo test --frozen --workspace
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    install -Dm755 target/release/kua "$pkgdir/usr/bin/kua"
+    # The app and the policy only accept the helper in this folder.
+    install -Dm755 target/release/kua-helper "$pkgdir/usr/libexec/kua/kua-helper"
+    install -Dm644 contrib/polkit/org.kua.helper.policy -t "$pkgdir/usr/share/polkit-1/actions"
+    install -Dm644 contrib/release/kua.desktop -t "$pkgdir/usr/share/applications"
+    install -Dm644 assets/kua.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+    install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+}

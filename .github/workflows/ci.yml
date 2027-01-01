@@ -9,12 +9,9 @@ on:
       - "docs/**"
       - "LICENSE"
       - ".gitignore"
+  # Without a filter: a required check that never starts would block the merge. The jobs are
+  # skipped instead, see `changes`, and a skipped job counts as passed.
   pull_request:
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
-      - "LICENSE"
-      - ".gitignore"
 
 # A new push stops the run of the previous one on the same branch.
 concurrency:
@@ -31,8 +28,33 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
+  # Tells whether a pull request changes more than documents.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.files.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge of the pull request, and the branch it goes to.
+          fetch-depth: 2
+      - id: files
+        run: |
+          code=true
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            files=$(git diff --name-only HEAD^1 HEAD)
+            echo "$files"
+            if ! grep -qvE '\.md$|^docs/|^LICENSE$|^\.gitignore$' <<< "$files"; then
+              code=false
+            fi
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   # Needs no dependencies, so it reports formatting errors within seconds.
   fmt:
+    # Runs too if `changes` fails, as skipping would count as passed.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,6 +62,8 @@ jobs:
       - run: cargo fmt --all --check
 
   clippy:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,6 +73,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

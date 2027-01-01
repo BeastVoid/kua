@@ -28,7 +28,12 @@ impl Review {
                 download,
                 installed,
             } => self.size = Some((*download, *installed)),
-            Message::Log(_) | Message::Done | Message::Refused | Message::Failed(_) => {}
+            Message::Downloading
+            | Message::Installing
+            | Message::Log(_)
+            | Message::Done
+            | Message::Refused
+            | Message::Failed(_) => {}
         }
     }
 }
@@ -45,14 +50,15 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
-/// Where the space is missing, as a path.
+/// Where the space is missing, as a path. Empty for both `/` and `/boot`, which needs a
+/// translation.
 pub fn place(mount: Mount) -> &'static str {
     match mount {
         Mount::Boot => "/boot",
         Mount::Usr => "/usr",
         Mount::Var => "/var",
         Mount::Root => "/",
-        Mount::BootAndRoot => "/ and /boot",
+        Mount::BootAndRoot => "",
     }
 }
 
@@ -63,9 +69,25 @@ pub fn progress_line(text: &str) -> Option<&str> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Where the output of the last change goes: a folder of the user, as only root can read
+/// A line of `dnf5` without the amounts at its end, such as `100% | 5.0 KiB/s | 124.0 B |`.
+/// They tell how a download goes, but for an installation they are only about one package.
+pub fn without_amounts(line: &str) -> &str {
+    let Some((start, _)) = line.split_once('|').filter(|_| line.starts_with('[')) else {
+        return line;
+    };
+    match start.trim_end().rsplit_once(' ') {
+        Some((step, percent)) if percent.ends_with('%') => step.trim_end(),
+        _ => line,
+    }
+}
+
+/// The files with the output of the last change, and with why the last check failed.
+pub const LAST_CHANGE: &str = "last-change.log";
+pub const LAST_CHECK: &str = "last-check.log";
+
+/// Where one of those files goes: a folder of the user, as only root can read
 /// the log of the helper.
-pub fn output_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+pub fn output_path(file: &str, variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     // The standard says to ignore a path that is not absolute.
     let folder = |name| {
         variable(name)
@@ -73,7 +95,7 @@ pub fn output_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf>
             .filter(|p| p.is_absolute())
     };
     let state = folder("XDG_STATE_HOME").or_else(|| Some(folder("HOME")?.join(".local/state")))?;
-    Some(state.join("kua").join("last-change.log"))
+    Some(state.join("kua").join(file))
 }
 
 /// Replaces the output of the change before.
@@ -91,7 +113,7 @@ mod tests {
     #[test]
     fn the_output_goes_to_a_folder_of_the_user() {
         let path = |state: &str, home: &str| {
-            output_path(|name| {
+            output_path(LAST_CHANGE, |name| {
                 let value = if name == "HOME" { home } else { state };
                 (!value.is_empty()).then(|| value.to_string())
             })
@@ -150,7 +172,30 @@ mod tests {
     #[test]
     fn names_the_places() {
         assert_eq!(place(Mount::Boot), "/boot");
-        assert_eq!(place(Mount::BootAndRoot), "/ and /boot");
+        assert_eq!(place(Mount::BootAndRoot), "");
+    }
+
+    #[test]
+    fn hides_the_amounts_of_an_installation() {
+        // From Nobara 44.
+        let line =
+            "[5/6] Installing kernel-0:7.2.11-200.no 100% |   5.0 KiB/s | 124.0   B |  00m00s";
+        assert_eq!(
+            without_amounts(line),
+            "[5/6] Installing kernel-0:7.2.11-200.no"
+        );
+        let line =
+            "[1/6] Verify package files              100% |   7.0   B/s |   4.0   B |  00m01s";
+        assert_eq!(without_amounts(line), "[1/6] Verify package files");
+        for other in [
+            "Running transaction",
+            "Setting up a | b ...",
+            "[1/2] a | b",
+            "[|",
+            "",
+        ] {
+            assert_eq!(without_amounts(other), other);
+        }
     }
 
     #[test]

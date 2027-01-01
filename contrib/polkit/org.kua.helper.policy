@@ -7,8 +7,8 @@
   <vendor_url>https://github.com/BeastVoid/kua</vendor_url>
 
   <action id="org.kua.helper.run">
-    <description>Install or remove Linux kernels</description>
-    <message>Authentication is required to install or remove Linux kernels</message>
+    <description>Install or remove Linux kernels, or choose which one starts</description>
+    <message>Authentication is required to change the Linux kernels or which one starts</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
@@ -16,6 +16,5 @@
     </defaults>
     <!-- The helper must be owned by root, as it runs with its permissions. -->
     <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/kua/kua-helper</annotate>
-    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
   </action>
 </policyconfig>

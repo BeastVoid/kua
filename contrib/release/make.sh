@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds the release archive and the Debian package, and tests them, all in containers. Needs podman or docker.
+# Builds the release archive, and the packages for Debian and Fedora, and tests them, all in
+# containers. Needs podman or docker.
 #
 #   sh contrib/release/make.sh [output folder]    default: target/dist
 #
@@ -11,7 +12,8 @@ set -eu
 # The oldest supported distro. A program only runs with the glibc it was built with, or
 # a newer one.
 BUILD_IMAGE=docker.io/library/ubuntu:22.04
-TEST_IMAGES="docker.io/library/ubuntu:22.04 docker.io/library/debian:12"
+TEST_IMAGES="docker.io/library/ubuntu:22.04 docker.io/library/debian:12
+docker.io/library/fedora:45"
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out=${1:-$root/target/dist}

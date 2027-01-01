@@ -6,13 +6,18 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
-use kua_backends::{is_root, AptBackend, HelperClient, Outcome};
+use kua_backends::{
+    backend_for, can_update_menu, is_root, Canceller, Grub, HelperClient, Outcome, SystemRunner,
+};
 use kua_core::protocol::{Action, Message};
 use kua_core::{Family, Problem, System, Unsupported};
 use slint::{ModelRc, VecModel};
 
 use crate::catalog::{Catalog, Row};
-use crate::change::{format_bytes, output_path, place, progress_line, save_output, Review};
+use crate::change::{
+    format_bytes, output_path, place, progress_line, save_output, without_amounts, Review,
+    LAST_CHANGE, LAST_CHECK,
+};
 
 slint::include_modules!();
 
@@ -71,10 +76,12 @@ fn reason(unsupported: Option<Unsupported>) -> UnsupportedReason {
     }
 }
 
-fn model(rows: Vec<Row>) -> ModelRc<KernelRow> {
+/// `default` is the package of the kernel that starts by default, if the user chose one.
+fn model(rows: Vec<Row>, default: Option<&str>) -> ModelRc<KernelRow> {
     let rows: Vec<KernelRow> = rows
         .into_iter()
         .map(|row| KernelRow {
+            is_default: default == Some(row.package.as_str()),
             version: row.version.into(),
             package: row.package.into(),
             running: row.running,
@@ -87,27 +94,34 @@ fn model(rows: Vec<Row>) -> ModelRc<KernelRow> {
 
 /// Fills the lists in the background, as the package manager can be slow.
 fn load_kernels(window: &MainWindow, system: &System) {
-    match system.support {
-        Ok(Family::Apt) => {}
-        Ok(_) => {
-            window.set_list_state(ListState::Unavailable);
-            return;
-        }
-        Err(_) => return,
-    }
+    let Ok(family) = system.support else {
+        return;
+    };
+    let Some(backend) = backend_for(family, SystemRunner::default()) else {
+        window.set_list_state(ListState::Unavailable);
+        return;
+    };
     window.set_list_state(ListState::Loading);
 
     let window = window.as_weak();
     let release = system.kernel.clone();
     std::thread::spawn(move || {
-        let backend: AptBackend = AptBackend::default();
-        let result = Catalog::load(&backend, &release);
+        let result = Catalog::load(&*backend, &release);
+        let grub = Grub::default();
+        // Arch can have the same programs, but its menu has other names.
+        let has_grub = family != Family::Pacman && grub.is_used();
+        let has_choice = has_grub && grub.has_choice();
         // Fails only if the window is already closed.
         let _ = window.upgrade_in_event_loop(move |window| match result {
             Ok(catalog) => {
-                window.set_installed(model(catalog.installed));
-                window.set_available(model(catalog.available));
-                window.set_all_available(model(catalog.all_available));
+                let packages = catalog.installed.iter().map(|row| row.package.clone());
+                let default = packages.into_iter().find(|name| grub.is_default(name));
+                window.set_has_grub(has_grub);
+                window.set_has_choice(has_choice);
+                window.set_has_default(default.is_some());
+                window.set_installed(model(catalog.installed, default.as_deref()));
+                window.set_available(model(catalog.available, None));
+                window.set_all_available(model(catalog.all_available, None));
                 window.set_list_state(ListState::Ready);
             }
             Err(error) => {
@@ -137,7 +151,13 @@ fn notice(problem: &Problem) -> Notice {
         Problem::CannotInstall => ProblemKind::CannotInstall,
         Problem::NoFallback => ProblemKind::NoFallback,
         Problem::OtherFlavour => ProblemKind::OtherFlavour,
+        Problem::Upgrades(_) => ProblemKind::Upgrades,
         Problem::SpaceUnknown => ProblemKind::SpaceUnknown,
+        Problem::DefaultKernel => ProblemKind::DefaultKernel,
+        Problem::OtherDefault => ProblemKind::OtherDefault,
+        Problem::NotInBootMenu => ProblemKind::NotInBootMenu,
+        Problem::StillInBootMenu => ProblemKind::StillInBootMenu,
+        Problem::OnceWouldStay => ProblemKind::OnceWouldStay,
     };
     let (place, free, needed) = match problem {
         Problem::LowSpace {
@@ -152,7 +172,7 @@ fn notice(problem: &Problem) -> Notice {
         _ => Default::default(),
     };
     let packages = match problem {
-        Problem::NeededBy(packages) => packages.replace(',', ", "),
+        Problem::NeededBy(packages) | Problem::Upgrades(packages) => packages.replace(',', ", "),
         _ => String::new(),
     };
     Notice {
@@ -181,14 +201,27 @@ fn show_review(window: &MainWindow, review: &Review) {
     window.set_disk_size(disk.into());
 }
 
-/// Shows how a change ended, or why it could not start. The window only has short
-/// translated texts, so `output`, what the package manager printed, goes to a file.
-fn finish(window: &MainWindow, outcome: Outcome, mut output: Vec<String>) {
-    if let Outcome::Failed(reason) = &outcome {
-        output.push(format!("The change failed: {reason}"));
+/// Shows how a change ended, or why the check before it failed, without `output`. The window
+/// only has short translated texts, so what the package manager printed goes to a file.
+fn finish(window: &MainWindow, outcome: Outcome, output: Option<Vec<String>>) {
+    // A failed check must not replace the output of the last change.
+    let (what, file) = match output {
+        Some(_) => ("change", LAST_CHANGE),
+        None => ("check", LAST_CHECK),
+    };
+    let checked_only = output.is_none();
+    let mut output = output.unwrap_or_default();
+    let failure = match &outcome {
+        Outcome::Failed(reason) => Some(format!("The {what} failed: {reason}")),
+        Outcome::DownloadFailed(reason) => Some(format!("The download failed: {reason}")),
+        _ => None,
+    };
+    if let Some(text) = &failure {
+        eprintln!("{text}");
+        output.push(text.clone());
     }
-    if matches!(outcome, Outcome::Done | Outcome::Failed(_)) {
-        let path = output_path(|name| std::env::var(name).ok());
+    if outcome == Outcome::Done || failure.is_some() {
+        let path = output_path(file, |name| std::env::var(name).ok());
         let saved = path.filter(|path| match save_output(path, &output) {
             Ok(()) => true,
             Err(error) => {
@@ -206,10 +239,10 @@ fn finish(window: &MainWindow, outcome: Outcome, mut output: Vec<String>) {
         Outcome::NotAuthorized => Ending::NotAuthorized,
         Outcome::Busy => Ending::Busy,
         Outcome::Missing => Ending::Missing,
-        Outcome::Failed(reason) => {
-            eprintln!("The change failed: {reason}");
-            Ending::Failed
-        }
+        Outcome::DownloadCancelled => Ending::DownloadCancelled,
+        Outcome::DownloadFailed(_) => Ending::DownloadFailed,
+        Outcome::Failed(_) if checked_only => Ending::CheckFailed,
+        Outcome::Failed(_) => Ending::Failed,
         // The reasons were shown already, so only the end is left.
         Outcome::Refused => Ending::Failed,
     };
@@ -217,28 +250,52 @@ fn finish(window: &MainWindow, outcome: Outcome, mut output: Vec<String>) {
     window.set_step(Step::Finished);
 }
 
+/// Lets the button of the dialog cancel what runs now.
+fn allow_cancel(window: &MainWindow) -> Canceller {
+    let canceller = Canceller::default();
+    window.set_cancelling(false);
+    window.on_cancel_running({
+        let canceller = canceller.clone();
+        let window = window.as_weak();
+        move || {
+            canceller.cancel();
+            if let Some(window) = window.upgrade() {
+                window.set_cancelling(true);
+            }
+        }
+    });
+    canceller
+}
+
 /// Asks the helper what the checks say, which needs no password.
 fn start_check(window: &MainWindow, pending: Pending, version: String) {
-    window.set_installing(pending.action == Action::Install);
     window.set_target_version(version.into());
     window.set_target_package(pending.package.clone().into());
     show_review(window, &Review::default());
     window.set_progress_line("".into());
+    let canceller = allow_cancel(window);
     window.set_step(Step::Checking);
 
     let window = window.as_weak();
     std::thread::spawn(move || {
         let mut review = Review::default();
-        let outcome =
-            HelperClient::default().check(pending.action, &pending.package, &mut |message| {
-                review.add(message)
-            });
+        let outcome = HelperClient::default().check(
+            pending.action,
+            &pending.package,
+            &canceller,
+            &mut |message| review.add(message),
+        );
         let _ = window.upgrade_in_event_loop(move |window| {
+            // Also if the check ended right before.
+            if window.get_cancelling() {
+                window.set_step(Step::Idle);
+                return;
+            }
             show_review(&window, &review);
             match outcome {
                 Outcome::Done => window.set_step(Step::Confirm),
                 Outcome::Refused => window.set_step(Step::Blocked),
-                other => finish(&window, other, Vec::new()),
+                other => finish(&window, other, None),
             }
         });
     });
@@ -247,6 +304,8 @@ fn start_check(window: &MainWindow, pending: Pending, version: String) {
 /// Makes the change, as the helper asks for a password and can take minutes.
 fn start_change(window: &MainWindow, pending: Pending) {
     window.set_progress_line("".into());
+    window.set_downloading(false);
+    let canceller = allow_cancel(window);
     window.set_step(Step::Running);
 
     let window = window.as_weak();
@@ -254,9 +313,18 @@ fn start_change(window: &MainWindow, pending: Pending) {
         let mut review = Review::default();
         let mut output = Vec::new();
         let progress = window.clone();
-        let outcome =
-            HelperClient::default().execute(pending.action, &pending.package, &mut |message| {
+        let outcome = HelperClient::default().execute(
+            pending.action,
+            &pending.package,
+            &canceller,
+            &mut |message| {
                 review.add(message);
+                let downloading = *message == Message::Downloading;
+                if downloading || *message == Message::Installing {
+                    let _ = progress.upgrade_in_event_loop(move |window| {
+                        window.set_downloading(downloading);
+                    });
+                }
                 let Message::Log(text) = message else {
                     return;
                 };
@@ -264,17 +332,28 @@ fn start_change(window: &MainWindow, pending: Pending) {
                     let line = line.to_string();
                     output.push(line.clone());
                     let _ = progress.upgrade_in_event_loop(move |window| {
-                        window.set_progress_line(line.into());
+                        let shown = if window.get_downloading() {
+                            &line
+                        } else {
+                            without_amounts(&line)
+                        };
+                        window.set_progress_line(shown.into());
                     });
                 }
-            });
+            },
+        );
         let _ = window.upgrade_in_event_loop(move |window| match outcome {
             // The checks ran again as root and stopped it.
             Outcome::Refused => {
                 show_review(&window, &review);
                 window.set_step(Step::Blocked);
             }
-            other => finish(&window, other, output),
+            other => {
+                let warns = |problem| review.warnings.contains(&problem);
+                window.set_not_in_menu(warns(Problem::NotInBootMenu));
+                window.set_still_in_menu(warns(Problem::StillInBootMenu));
+                finish(&window, other, Some(output));
+            }
         });
     });
 }
@@ -315,7 +394,7 @@ fn main() -> Result<(), slint::PlatformError> {
     window.on_request_change({
         let pending = pending.clone();
         let window = window.as_weak();
-        move |install, package, version| {
+        move |change, package, version| {
             let Some(window) = window.upgrade() else {
                 return;
             };
@@ -324,13 +403,17 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             }
             let request = Pending {
-                action: if install {
-                    Action::Install
-                } else {
-                    Action::Remove
+                action: match change {
+                    Change::Install => Action::Install,
+                    Change::Remove => Action::Remove,
+                    Change::SetDefault => Action::SetDefault,
+                    Change::StartOnce => Action::StartOnce,
+                    Change::AlwaysNewest => Action::AlwaysNewest,
+                    Change::UpdateMenu => Action::UpdateMenu,
                 },
                 package: package.to_string(),
             };
+            window.set_change(change);
             *pending.borrow_mut() = Some(request.clone());
             start_check(&window, request, version.to_string());
         }
@@ -344,6 +427,23 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             };
             start_change(&window, request);
+        }
+    });
+    // The other distros update it by themselves.
+    let updates_menu = system.support == Ok(Family::Pacman) && can_update_menu(Path::new("/"));
+    window.set_can_update_menu(updates_menu);
+    window.on_update_menu({
+        let window = window.as_weak();
+        move || {
+            // The dialog with the button said what it does.
+            if let Some(window) = window.upgrade() {
+                window.set_change(Change::UpdateMenu);
+                let request = Pending {
+                    action: Action::UpdateMenu,
+                    package: String::new(),
+                };
+                start_change(&window, request);
+            }
         }
     });
     window.on_close_dialog({

@@ -23,12 +23,34 @@ pub mod exit {
     pub const BUSY: i32 = 5;
     /// Changes need root.
     pub const NOT_ROOT: i32 = 6;
+    /// The user cancelled the check or the download. Nothing was changed.
+    pub const CANCELLED: i32 = 7;
+    /// The download failed. Nothing was changed.
+    pub const DOWNLOAD_FAILED: i32 = 8;
 }
+
+/// The line that the app writes to the helper to stop the check or the download.
+pub const CANCEL: &str = "cancel";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Install,
     Remove,
+    /// The kernel starts by default from now on, with GRUB.
+    SetDefault,
+    /// The kernel starts on the next restart only.
+    StartOnce,
+    /// Back to the normal behaviour: no kernel is chosen. Takes no package.
+    AlwaysNewest,
+    /// Makes the menu of GRUB again, on systems that do not do it by themselves. Takes no
+    /// package.
+    UpdateMenu,
+}
+
+impl Action {
+    pub fn takes_package(self) -> bool {
+        !matches!(self, Self::AlwaysNewest | Self::UpdateMenu)
+    }
 }
 
 impl fmt::Display for Action {
@@ -36,6 +58,10 @@ impl fmt::Display for Action {
         f.write_str(match self {
             Self::Install => "install",
             Self::Remove => "remove",
+            Self::SetDefault => "set-default",
+            Self::StartOnce => "start-once",
+            Self::AlwaysNewest => "always-newest",
+            Self::UpdateMenu => "update-menu",
         })
     }
 }
@@ -47,6 +73,10 @@ impl FromStr for Action {
         match text {
             "install" => Ok(Self::Install),
             "remove" => Ok(Self::Remove),
+            "set-default" => Ok(Self::SetDefault),
+            "start-once" => Ok(Self::StartOnce),
+            "always-newest" => Ok(Self::AlwaysNewest),
+            "update-menu" => Ok(Self::UpdateMenu),
             _ => Err(()),
         }
     }
@@ -62,6 +92,10 @@ pub enum Message {
     /// What an installation downloads and writes to disk, in bytes, as the package
     /// manager says. Sent before the checks, for the app to show.
     Size { download: u64, installed: u64 },
+    /// The download starts, first of the lists of packages. Until [`Self::Installing`] it can be cancelled.
+    Downloading,
+    /// Everything is downloaded, and the system changes from now on.
+    Installing,
     /// A line of what the package manager printed while it made the change.
     Log(String),
     /// The check passed, or the change was made.
@@ -89,6 +123,8 @@ impl fmt::Display for Message {
                 installed,
             } => write!(f, "size {download} {installed}"),
             Self::Log(line) => write!(f, "log {}", one_line(line)),
+            Self::Downloading => f.write_str("downloading"),
+            Self::Installing => f.write_str("installing"),
             Self::Done => f.write_str("result ok"),
             Self::Refused => f.write_str("result refused"),
             // One line only, so that the output stays easy to read.
@@ -131,6 +167,8 @@ impl FromStr for Message {
         }
         match line {
             "log" => Ok(Self::Log(String::new())),
+            "downloading" => Ok(Self::Downloading),
+            "installing" => Ok(Self::Installing),
             "result ok" => Ok(Self::Done),
             "result refused" => Ok(Self::Refused),
             _ => Err(()),
@@ -164,7 +202,13 @@ fn code(problem: &Problem) -> String {
         Problem::CannotInstall => "cannot-install".to_string(),
         Problem::NoFallback => "no-fallback".to_string(),
         Problem::OtherFlavour => "other-flavour".to_string(),
+        Problem::Upgrades(packages) => format!("upgrades {packages}"),
         Problem::SpaceUnknown => "space-unknown".to_string(),
+        Problem::DefaultKernel => "default-kernel".to_string(),
+        Problem::OtherDefault => "other-default".to_string(),
+        Problem::NotInBootMenu => "not-in-boot-menu".to_string(),
+        Problem::StillInBootMenu => "still-in-boot-menu".to_string(),
+        Problem::OnceWouldStay => "once-would-stay".to_string(),
     }
 }
 
@@ -194,7 +238,13 @@ fn from_code(text: &str) -> Option<Problem> {
         "cannot-install" => Problem::CannotInstall,
         "no-fallback" => Problem::NoFallback,
         "other-flavour" => Problem::OtherFlavour,
+        "upgrades" => Problem::Upgrades(words.next()?.to_string()),
         "space-unknown" => Problem::SpaceUnknown,
+        "default-kernel" => Problem::DefaultKernel,
+        "other-default" => Problem::OtherDefault,
+        "not-in-boot-menu" => Problem::NotInBootMenu,
+        "still-in-boot-menu" => Problem::StillInBootMenu,
+        "once-would-stay" => Problem::OnceWouldStay,
         _ => return None,
     };
     // Nothing may follow the code.
@@ -218,13 +268,21 @@ mod tests {
                 "linux-image-generic,linux-generic".to_string(),
             )),
             Message::Block(Problem::CannotInstall),
+            Message::Block(Problem::DefaultKernel),
+            Message::Block(Problem::NotInBootMenu),
+            Message::Warn(Problem::StillInBootMenu),
+            Message::Block(Problem::OnceWouldStay),
+            Message::Warn(Problem::OtherDefault),
             Message::Warn(Problem::NoFallback),
+            Message::Warn(Problem::Upgrades("linux-base,linux-perf".to_string())),
             Message::Size {
                 download: 190_000_000,
                 installed: 308_000_000,
             },
             Message::Log("Setting up linux-image-7.3.0-11-generic (7.3.0-11.11) ...".to_string()),
             Message::Log(String::new()),
+            Message::Downloading,
+            Message::Installing,
             Message::Done,
             Message::Refused,
             Message::Failed("apt-get failed: exit status 100".to_string()),
@@ -310,8 +368,16 @@ mod tests {
     #[test]
     fn parses_actions() {
         assert_eq!("install".parse(), Ok(Action::Install));
-        assert_eq!("remove".parse(), Ok(Action::Remove));
         assert_eq!("purge".parse::<Action>(), Err(()));
-        assert_eq!(Action::Remove.to_string(), "remove");
+        for action in [
+            Action::Install,
+            Action::Remove,
+            Action::SetDefault,
+            Action::StartOnce,
+            Action::AlwaysNewest,
+            Action::UpdateMenu,
+        ] {
+            assert_eq!(action.to_string().parse(), Ok(action));
+        }
     }
 }

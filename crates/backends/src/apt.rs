@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use kua_core::{Backend, BackendError, InstallSize, Kernel, KernelVersion};
+use kua_core::{Backend, BackendError, InstallPlan, Kernel, KernelVersion};
 
 use crate::apt_plan::{sum_sizes, Plan};
 use crate::{CommandOutput, CommandRunner, SystemRunner};
@@ -57,10 +57,15 @@ impl<R: CommandRunner> Backend for AptBackend<R> {
 
         // The search also lists installed packages that no repository offers.
         let mut args = vec!["policy"];
-        args.extend(names);
+        args.extend(&names);
         let policy = checked(APT_CACHE, self.runner.run(APT_CACHE, &args)?)?;
+        let mut args = vec!["depends"];
+        args.extend(&names);
+        let depends = checked(APT_CACHE, self.runner.run(APT_CACHE, &args)?)?;
 
-        let offered = in_repositories(&policy);
+        let incomplete = incomplete(&depends);
+        let mut offered = in_repositories(&policy);
+        offered.retain(|name| !incomplete.contains(name));
         let signed: HashSet<&str> = offered
             .iter()
             .copied()
@@ -97,11 +102,11 @@ impl<R: CommandRunner> Backend for AptBackend<R> {
         release_of(&kernel.package) == Some(release)
     }
 
-    fn install_size(
+    fn install_plan(
         &self,
         kernel: &Kernel,
         release: &str,
-    ) -> Result<Option<InstallSize>, BackendError> {
+    ) -> Result<Option<InstallPlan>, BackendError> {
         let packages = to_install(&self.runner, kernel, release)?;
         // A simulation: nothing is installed, and root is not needed.
         let mut args = vec!["-s", "install", "--no-remove", "--"];
@@ -117,7 +122,10 @@ impl<R: CommandRunner> Backend for AptBackend<R> {
         let mut args = vec!["show", "--no-all-versions"];
         args.extend(plan.install.iter().map(String::as_str));
         let sizes = checked(APT_CACHE, self.runner.run(APT_CACHE, &args)?)?;
-        Ok(Some(sum_sizes(&sizes)))
+        Ok(Some(InstallPlan {
+            size: sum_sizes(&sizes),
+            upgrades: plan.upgrade,
+        }))
     }
 
     fn needed_by(&self, kernel: &Kernel) -> Result<Vec<String>, BackendError> {
@@ -148,12 +156,13 @@ fn packages_of(
 /// its own, if the repositories offer it for this one. The image alone can lack drivers
 /// (`linux-modules-extra-*`), ZFS, and the headers that DKMS drivers are built with. Only
 /// the metapackages, which always belong to the newest kernel, depend on those.
+///
+/// They are given as `apt-get install` takes them, see [`with_suite`].
 pub(crate) fn to_install(
     runner: &dyn CommandRunner,
     kernel: &Kernel,
     running: &str,
 ) -> Result<Vec<String>, BackendError> {
-    let mut packages = vec![kernel.package.clone()];
     let release = release_of(&kernel.package).unwrap_or_default();
     let wanted: Vec<String> = packages_of(runner, running)?
         .iter()
@@ -161,12 +170,16 @@ pub(crate) fn to_install(
         .filter_map(|(name, _)| name.strip_suffix(running))
         .map(|kind| format!("{kind}{release}"))
         .collect();
-    if !wanted.is_empty() {
-        let mut args = vec!["policy"];
-        args.extend(wanted.iter().map(String::as_str));
-        let policy = checked(APT_CACHE, runner.run(APT_CACHE, &args)?)?;
-        packages.extend(in_repositories(&policy).iter().map(|name| name.to_string()));
-    }
+    let mut args = vec!["policy", kernel.package.as_str()];
+    args.extend(wanted.iter().map(String::as_str));
+    let policy = checked(APT_CACHE, runner.run(APT_CACHE, &args)?)?;
+    let mut packages = vec![with_suite(&kernel.package, &policy)];
+    packages.extend(
+        in_repositories(&policy)
+            .iter()
+            .filter(|name| **name != kernel.package)
+            .map(|name| with_suite(name, &policy)),
+    );
     Ok(packages)
 }
 
@@ -255,6 +268,71 @@ fn in_repositories(policy: &str) -> Vec<&str> {
     names
 }
 
+/// Kernels from `apt-cache depends` output that nobody can install, as a package of the same
+/// release is gone. Debian leaves such old kernels in its backports. `apt-cache` puts names
+/// that no package has in `<>`, but some of those are only an alternative of another one.
+fn incomplete(depends: &str) -> HashSet<&str> {
+    let mut names = HashSet::new();
+    let mut current = "";
+    for line in depends.lines() {
+        if !line.starts_with([' ', '|']) {
+            current = line;
+            continue;
+        }
+        let missing = line
+            .strip_prefix("  Depends: <")
+            .and_then(|rest| rest.strip_suffix('>'));
+        if missing.is_some_and(|name| {
+            release_of(current).is_some_and(|release| name.ends_with(&format!("-{release}")))
+        }) {
+            names.insert(current);
+        }
+    }
+    names
+}
+
+/// The priority of a normal source. `apt` only takes packages from lower ones, such as the
+/// backports of Debian, if they are asked for.
+const NORMAL_PRIORITY: i32 = 500;
+
+/// Adds the suite to a package that comes from a source of low priority, as in
+/// `linux-image-7.3.8+deb13-amd64/trixie-backports`. Then `apt-get` takes from there what
+/// the package needs too, and nothing else. Without it, the installation fails if the
+/// kernel needs a newer `linux-base`. The option `-t` is no replacement, as it also moves
+/// the metapackages of the kernel to that suite.
+fn with_suite(name: &str, policy: &str) -> String {
+    let mut lines = policy
+        .lines()
+        .skip_while(|line| line.strip_suffix(':') != Some(name))
+        .skip(1)
+        .take_while(|line| line.starts_with(' '));
+    let candidate = lines
+        .find_map(|line| line.trim().strip_prefix("Candidate: "))
+        .unwrap_or_default();
+    // The sources of a version follow it: `<priority> <location> <suite>/<component> ...`.
+    let sources = lines
+        .skip_while(|line| {
+            let version = line.trim().trim_start_matches("*** ");
+            version.split(' ').next() != Some(candidate)
+        })
+        .skip(1)
+        .map_while(|line| {
+            let mut words = line.split_whitespace();
+            Some((words.next()?.parse::<i32>().ok()?, words.nth(1)))
+        });
+    // A repository without suites has `./` or a folder there.
+    match sources.max_by_key(|(priority, _)| *priority) {
+        Some((priority, Some(place))) if priority < NORMAL_PRIORITY => match place.rsplit_once('/')
+        {
+            Some((suite, component)) if !suite.is_empty() && !component.is_empty() => {
+                format!("{name}/{suite}")
+            }
+            _ => name.to_string(),
+        },
+        _ => name.to_string(),
+    }
+}
+
 /// Newest first, with one entry for each release: the signed package if there are both.
 fn newest_first(kernels: impl Iterator<Item = Kernel>) -> Vec<Kernel> {
     let mut kernels: Vec<Kernel> = kernels.collect();
@@ -268,6 +346,8 @@ fn newest_first(kernels: impl Iterator<Item = Kernel>) -> Vec<Kernel> {
 
 #[cfg(test)]
 mod tests {
+    use kua_core::InstallSize;
+
     use super::*;
 
     const RUNNING: &str = "7.3.0-15-generic";
@@ -296,6 +376,15 @@ mod tests {
             stdout: String::new(),
             stderr: stderr.to_string(),
         }
+    }
+
+    /// Output of `apt-cache policy` for a package with one version.
+    fn offer(name: &str, version: &str, source: &str) -> String {
+        let priority = source.split(' ').next().unwrap();
+        format!(
+            "{name}:\n  Installed: (none)\n  Candidate: {version}\n  Version table:\n\
+             \x20    {version} {priority}\n        {source} amd64 Packages\n"
+        )
     }
 
     fn packages(kernels: &[Kernel]) -> Vec<&str> {
@@ -375,12 +464,45 @@ mod tests {
                       \x20       100 /var/lib/dpkg/status\n";
         let backend = AptBackend::new(FakeRunner(vec![
             ("search", ok(search)),
+            ("depends", ok("")),
             ("policy", ok(policy)),
         ]));
         assert_eq!(
             packages(&backend.available().unwrap()),
             ["linux-image-6.12.9+deb13-amd64"]
         );
+    }
+
+    #[test]
+    fn hides_kernels_that_lack_a_package() {
+        // From LMDE 7.
+        let depends = "linux-image-7.1.13+deb13-amd64
+  PreDepends: linux-base
+ |Depends: initramfs-tools
+  Depends: <linux-initramfs-tool>
+    dracut
+  Depends: <linux-base-7.1.13+deb13-amd64>
+  Depends: linux-binary-7.1.13+deb13-amd64
+  Breaks: <fwupdate>
+linux-image-7.2.6+deb13-amd64
+  PreDepends: linux-base
+ |Depends: initramfs-tools
+  Depends: <linux-initramfs-tool>
+    dracut
+  Depends: linux-base-7.2.6+deb13-amd64
+  Suggests: <linux-doc-7.2>
+";
+        let names = [
+            "linux-image-7.1.13+deb13-amd64",
+            "linux-image-7.2.6+deb13-amd64",
+        ];
+        let policy = names.map(|name| offer(name, "1", BACKPORTS)).concat();
+        let backend = AptBackend::new(FakeRunner(vec![
+            ("search", ok(&names.join(" - Linux\n"))),
+            ("policy", ok(&policy)),
+            ("depends", ok(depends)),
+        ]));
+        assert_eq!(packages(&backend.available().unwrap()), [names[1]]);
     }
 
     #[test]
@@ -395,6 +517,7 @@ mod tests {
             .collect();
         let backend = AptBackend::new(FakeRunner(vec![
             ("search", ok(names)),
+            ("depends", ok("")),
             ("policy", ok(&policy)),
         ]));
         assert_eq!(
@@ -420,22 +543,28 @@ mod tests {
     }
 
     #[test]
-    fn asks_how_big_an_installation_is() {
-        let simulation = "Inst linux-modules-7.3.0-11-generic (7.3.0-11.12 Ubuntu [amd64])\n\
+    fn asks_what_an_installation_does() {
+        let policy = offer("linux-image-7.3.0-11-generic", "7.3.0-11.12", ARCHIVE);
+        let simulation = "Inst linux-tools-common [7.3.0-9.9] (7.3.0-11.12 Ubuntu [amd64])\n\
+                          Inst linux-modules-7.3.0-11-generic (7.3.0-11.12 Ubuntu [amd64])\n\
                           Inst linux-image-7.3.0-11-generic (7.3.0-11.12 Ubuntu [amd64])\n";
         let show = "Package: linux-modules-7.3.0-11-generic\nInstalled-Size: 100\nSize: 2000\n\n\
                     Package: linux-image-7.3.0-11-generic\nInstalled-Size: 50\nSize: 1000\n";
         let backend = AptBackend::new(FakeRunner(vec![
             ("-W", ok("")),
+            ("policy", ok(&policy)),
             ("-s", ok(simulation)),
             ("show", ok(show)),
         ]));
         let kernel = kernel("linux-image-7.3.0-11-generic").unwrap();
         assert_eq!(
-            backend.install_size(&kernel, RUNNING),
-            Ok(Some(InstallSize {
-                download: 3000,
-                installed: 150 * 1024
+            backend.install_plan(&kernel, RUNNING),
+            Ok(Some(InstallPlan {
+                size: InstallSize {
+                    download: 3000,
+                    installed: 150 * 1024
+                },
+                upgrades: vec!["linux-tools-common".to_string()],
             }))
         );
     }
@@ -445,23 +574,82 @@ mod tests {
         // The simulation has nothing to install, so there is no size.
         let backend = AptBackend::new(FakeRunner(vec![
             ("-W", ok("")),
+            ("policy", ok("")),
             ("-s", ok("0 upgraded, 0 newly installed\n")),
         ]));
         let kernel = kernel("linux-image-7.3.0-11-generic").unwrap();
-        assert_eq!(backend.install_size(&kernel, RUNNING), Ok(None));
+        assert_eq!(backend.install_plan(&kernel, RUNNING), Ok(None));
     }
 
     #[test]
     fn a_failed_simulation_is_an_error() {
         let backend = AptBackend::new(FakeRunner(vec![
             ("-W", ok("")),
+            ("policy", ok("")),
             ("-s", failed("E: Unable to correct")),
         ]));
         let kernel = kernel("linux-image-7.3.0-11-generic").unwrap();
         assert!(matches!(
-            backend.install_size(&kernel, RUNNING),
+            backend.install_plan(&kernel, RUNNING),
             Err(BackendError::Command { .. })
         ));
+    }
+
+    const ARCHIVE: &str = "500 http://archive.ubuntu.com/ubuntu stonking-updates/main";
+    const BACKPORTS: &str = "100 https://deb.debian.org/debian trixie-backports/main";
+
+    #[test]
+    fn names_the_suite_of_a_source_with_low_priority() {
+        let policy = [
+            offer("linux-image-6.12.9+deb13-amd64", "6.12.9-1", ARCHIVE),
+            offer(
+                "linux-image-7.3.8+deb13-amd64",
+                "7.3.8-1~bpo13+1",
+                BACKPORTS,
+            ),
+            // A repository without suites cannot be named.
+            offer(
+                "linux-image-7.4.0-local",
+                "7.4.0-1",
+                "100 file:/srv/kernels ./",
+            ),
+        ]
+        .concat();
+        for (name, expected) in [
+            (
+                "linux-image-6.12.9+deb13-amd64",
+                "linux-image-6.12.9+deb13-amd64",
+            ),
+            (
+                "linux-image-7.3.8+deb13-amd64",
+                "linux-image-7.3.8+deb13-amd64/trixie-backports",
+            ),
+            ("linux-image-7.4.0-local", "linux-image-7.4.0-local"),
+            ("linux-image-unknown", "linux-image-unknown"),
+        ] {
+            assert_eq!(with_suite(name, &policy), expected);
+        }
+    }
+
+    #[test]
+    fn only_the_sources_of_the_candidate_count() {
+        // From LMDE 7, where the stable version is the candidate.
+        let policy = "linux-base:
+  Installed: 4.12.1
+  Candidate: 4.12.1
+  Version table:
+     4.17~bpo13+1 100
+        100 https://deb.debian.org/debian trixie-backports/main amd64 Packages
+ *** 4.12.1 500
+        500 https://deb.debian.org/debian trixie/main amd64 Packages
+        100 /var/lib/dpkg/status
+";
+        assert_eq!(with_suite("linux-base", policy), "linux-base");
+        let policy = policy.replace("Candidate: 4.12.1", "Candidate: 4.17~bpo13+1");
+        assert_eq!(
+            with_suite("linux-base", &policy),
+            "linux-base/trixie-backports"
+        );
     }
 
     #[test]

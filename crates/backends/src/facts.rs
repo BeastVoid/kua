@@ -22,6 +22,8 @@ pub fn gather_facts(
         boot_files: boot_files(boot_dir),
         // Asked for a kernel to install, when there is one.
         install_size: None,
+        // Only known with GRUB.
+        default_release: None,
     })
 }
 

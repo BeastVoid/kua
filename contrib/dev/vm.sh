@@ -14,8 +14,10 @@
 #   vm.sh shot <file.png>     save a picture of the screen on this computer
 #   vm.sh clean               stop the app and remove the helper, its log and the lock
 #
-# `change` and what follows need the build of `check`, and `apt`. The window needs xvfb,
-# xdotool, imagemagick and policykit-1-gnome or mate-polkit in the machine.
+# `change` and what follows need the build of `check`. `change` and `reboot` work with `apt`,
+# `dnf5` and `pacman`. With `pacman`, `reboot` takes no release: choose it in the boot menu by
+# hand, as Limine cannot start a kernel only once without UEFI. The window needs
+# xvfb, xdotool, imagemagick and policykit-1-gnome or mate-polkit in the machine.
 #
 # `change`, `reboot`, `start`, `password` and `clean` ask for the password of the user, or read it
 # from the standard input. It is never stored, and never an argument.
@@ -99,12 +101,33 @@ become_root() {
     printf '%s\n' "$password" | sudo -S -p '' -v || fail "sudo did not accept the password"
 }
 
+uses_dnf() {
+    [ -x /usr/bin/dnf5 ]
+}
+
+uses_pacman() {
+    [ -x /usr/bin/pacman ]
+}
+
 installed() {
-    dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' | sed -n 's/^ii  *//p' | sort
+    if uses_dnf; then
+        rpm -qa | sort
+    elif uses_pacman; then
+        pacman -Q | sort
+    else
+        dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' | sed -n 's/^ii  *//p' | sort
+    fi
 }
 
 # Not `installed | grep -q`: grep ends early, and `pipefail` makes that a failure.
 is_installed() {
+    if uses_dnf; then
+        rpm -q "$1" >/dev/null
+        return
+    elif uses_pacman; then
+        pacman -Q -- "$1" >/dev/null 2>&1
+        return
+    fi
     [ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null)" = installed ]
 }
 
@@ -127,24 +150,80 @@ check() {
     echo "build ok"
 }
 
-change() {
-    local kernel=$1 release=${1#linux-image-} number before left
-    number=$(sed -E 's/^([0-9.]+-[0-9]+).*/\1/' <<<"$release")
+# The folder with the modules of a kernel of `pacman`.
+modules_of() {
+    local file
+    for file in /usr/lib/modules/*/pkgbase; do
+        [ "$(cat "$file")" != "$1" ] || dirname "$file"
+    done
+}
+
+# With `pacman`, a kernel is a package such as `linux-zen`, and /boot depends on the boot loader.
+change_pacman() {
+    local kernel=$1 before folder left
     before=$(installed)
     ! is_installed "$kernel" || fail "$kernel is installed already"
-    "$BIN/kua-helper" check install "$kernel" || fail "the check of the installation"
+    # It would read the password, as it waits for the app to cancel.
+    "$BIN/kua-helper" check install "$kernel" </dev/null || fail "the check of the installation"
 
     become_root
     mkdir -p "$RUN"
     sudo -n "$BIN/kua-helper" install "$kernel" >"$RUN/install.log" || fail "the installation: $(tail -5 "$RUN/install.log")"
     is_installed "$kernel" || fail "$kernel is not installed"
-    [ -e "/boot/vmlinuz-$release" ] && [ -e "/boot/initrd.img-$release" ] || fail "files are missing in /boot"
+    folder=$(modules_of "$kernel")
+    [ -n "$folder" ] && [ -s "$folder/vmlinuz" ] || fail "the files of $kernel are missing"
+    grep '^warn ' "$RUN/install.log" || echo "no warnings, so it is in the boot menu or that is not known"
+    echo "installed $(basename "$folder"):" && comm -13 <(echo "$before") <(installed)
+    left=$(comm -23 <(echo "$before") <(installed))
+    [ -z "$left" ] || fail "the installation removed or upgraded" $left
+
+    sudo -n "$BIN/kua-helper" remove "$kernel" >"$RUN/remove.log" || fail "the removal: $(tail -5 "$RUN/remove.log")"
+    [ "$(installed)" = "$before" ] || fail "other packages than before:" $(comm -3 <(echo "$before") <(installed))
+    [ -z "$(modules_of "$kernel")" ] || fail "modules are left"
+    left=$(sudo -n find /boot \( -name "vmlinuz-$kernel" -o -name "initramfs-$kernel.img" -o -name "$kernel" \))
+    [ -z "$left" ] || fail "files are left in /boot:" $left
+    pacman -Dk || fail "pacman -Dk reports a problem"
+    echo "change ok"
+}
+
+change() {
+    if uses_pacman; then
+        change_pacman "$1"
+        return
+    fi
+    local kernel=$1 release=${1#linux-image-} number before left initramfs
+    initramfs=initrd.img-$release
+    if uses_dnf; then
+        release=${1#kernel-core-}
+        [ "$release" != "$1" ] || release=${1#kernel-debug-core-}+debug
+        initramfs=initramfs-$release.img
+    fi
+    number=$(sed -E 's/^([0-9.]+-[0-9]+).*/\1/' <<<"$release")
+    before=$(installed)
+    ! is_installed "$kernel" || fail "$kernel is installed already"
+    # It would read the password, as it waits for the app to cancel.
+    "$BIN/kua-helper" check install "$kernel" </dev/null || fail "the check of the installation"
+
+    become_root
+    mkdir -p "$RUN"
+    sudo -n "$BIN/kua-helper" install "$kernel" >"$RUN/install.log" || fail "the installation: $(tail -5 "$RUN/install.log")"
+    is_installed "$kernel" || fail "$kernel is not installed"
+    [ -e "/boot/vmlinuz-$release" ] && [ -e "/boot/$initramfs" ] || fail "files are missing in /boot"
     echo "installed:" && comm -13 <(echo "$before") <(installed)
+    # With `dnf`, no old kernel may go. With `apt` this is always empty.
+    left=$(comm -23 <(echo "$before") <(installed) | grep '^kernel-.*core-[0-9]' || true)
+    [ -z "$left" ] || fail "the installation removed" $left
 
     sudo -n "$BIN/kua-helper" remove "$kernel" >"$RUN/remove.log" || fail "the removal: $(tail -5 "$RUN/remove.log")"
     ! is_installed "$kernel" || fail "$kernel is still installed"
-    ! compgen -G "/boot/*-$release" >/dev/null || fail "files are left in /boot"
+    ! compgen -G "/boot/*-$release" >/dev/null && [ ! -e "/boot/$initramfs" ] || fail "files are left in /boot"
     left=$(comm -13 <(echo "$before") <(installed) | grep -F -- "$number" || true)
+    if uses_dnf; then
+        [ -z "$left" ] || fail "these packages are left:" $left
+        dnf5 check || fail "dnf5 check reports a problem"
+        echo "change ok"
+        return
+    fi
     if [ -n "$left" ]; then
         echo "removed, and these shared packages were left, which are removed now:" $left
         # shellcheck disable=SC2086
@@ -161,8 +240,14 @@ menu_id() {
 
 restart() {
     local menu entry
+    [ $# -eq 0 ] || ! uses_pacman || fail "restart without a release, and choose it in the boot menu"
     become_root
-    if [ $# -gt 0 ]; then
+    if [ $# -gt 0 ] && uses_dnf; then
+        # Each kernel has a file in /boot/loader/entries, named after the machine and its release.
+        entry=$(cat /etc/machine-id)-$1
+        sudo -n test -e "/boot/loader/entries/$entry.conf" || fail "$1 is not in the menu of GRUB"
+        sudo -n grub2-reboot "$entry"
+    elif [ $# -gt 0 ]; then
         mkdir -p "$RUN"
         sudo -n cat /boot/grub/grub.cfg >"$RUN/grub.cfg"
         menu=$(menu_id gnulinux-advanced-)
@@ -177,8 +262,9 @@ restart() {
 
 start() {
     local agent=/usr/lib/policykit-1-gnome/polkit-gnome-authentication-agent-1
-    # Debian 13 only has the one of MATE.
+    # Debian 13 and Arch only have the one of MATE.
     [ -x "$agent" ] || agent=/usr/libexec/polkit-mate-authentication-agent-1
+    [ -x "$agent" ] || agent=/usr/lib/mate-polkit/polkit-mate-authentication-agent-1
     [ -x "$agent" ] || fail "install policykit-1-gnome or mate-polkit"
     stop
     become_root

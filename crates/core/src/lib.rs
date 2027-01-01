@@ -7,7 +7,7 @@ pub mod protocol;
 mod safety;
 mod version;
 
-pub use backend::{Backend, BackendError, InstallSize, Kernel};
+pub use backend::{Backend, BackendError, InstallPlan, InstallSize, Kernel};
 pub use detect::{detect, Family, System, Unsupported};
 pub use os_release::OsRelease;
 pub use safety::{

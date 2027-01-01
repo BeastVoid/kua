@@ -92,6 +92,24 @@ msgstr "No hay kernels nuevos disponibles."
 msgid "RC"
 msgstr "RC"
 
+msgid "A test version, before the final one."
+msgstr "Una versión de prueba, anterior a la final."
+
+msgid "The kernel in use now. It cannot be removed."
+msgstr "El kernel en uso ahora. No se puede eliminar."
+
+msgid "Older than the kernel in use."
+msgstr "Anterior al kernel en uso."
+
+msgid "Removes this kernel and its own packages. You can check it before."
+msgstr "Elimina este kernel y sus propios paquetes. Podrás revisarlo antes."
+
+msgid "Installs this kernel. The ones you have stay. You can check it before."
+msgstr "Instala este kernel. Los que ya tienes se quedan. Podrás revisarlo antes."
+
+msgid "Also shows kernels made for other uses, such as cloud servers."
+msgstr "Muestra también kernels hechos para otros usos, como servidores en la nube."
+
 msgid "Running"
 msgstr "En uso"
 
@@ -124,6 +142,24 @@ msgstr "¿Eliminar este kernel?"
 
 msgid "This change is blocked"
 msgstr "Este cambio está bloqueado"
+
+msgid "Downloading..."
+msgstr "Descargando..."
+
+msgid "Cancelling..."
+msgstr "Cancelando..."
+
+msgid "Nothing is changed until everything is downloaded."
+msgstr "No se cambia nada hasta que todo esté descargado."
+
+msgid "The download failed"
+msgstr "La descarga falló"
+
+msgid "The download was cancelled. Nothing was changed."
+msgstr "Se canceló la descarga. No se cambió nada."
+
+msgid "Nothing was changed. Check the connection and try again. If it fails again, update the system first."
+msgstr "No se cambió nada. Revisa la conexión y prueba otra vez. Si vuelve a fallar, actualiza antes el sistema."
 
 msgid "Installing..."
 msgstr "Instalando..."
@@ -158,14 +194,47 @@ msgstr "Se te pedirá la contraseña."
 msgid "Do not turn off the computer."
 msgstr "No apagues el equipo."
 
-msgid "Restart the computer to use it. If another kernel starts, choose this one in the advanced options of the boot menu."
-msgstr "Reinicia el equipo para usarlo. Si arranca otro kernel, elige este en las opciones avanzadas del menú de arranque."
+msgid "Restart the computer to use it. If another kernel starts, choose this one in the boot menu."
+msgstr "Reinicia el equipo para usarlo. Si arranca otro kernel, elige este en el menú de arranque."
 
 msgid "Other packages need this kernel: {}. They usually need the newest one."
 msgstr "Otros paquetes necesitan este kernel: {}. Suelen necesitar el más nuevo."
 
-msgid "The package manager cannot install this kernel and the packages it needs."
-msgstr "El gestor de paquetes no puede instalar este kernel y los paquetes que necesita."
+msgid "The package manager cannot install this kernel and the packages it needs. Updating the system first can help."
+msgstr "El gestor de paquetes no puede instalar este kernel y los paquetes que necesita. Actualizar antes el sistema puede ayudar."
+
+msgid "The kernel is installed, but it is not in the boot menu, so it cannot start yet. Update the menu of your boot loader first."
+msgstr "El kernel está instalado, pero no está en el menú de arranque, así que todavía no puede arrancar. Actualiza antes el menú de tu gestor de arranque."
+
+msgid "The kernel was removed, but it is still in the boot menu, and the computer may try to start it. Update the menu before you restart."
+msgstr "Se eliminó el kernel, pero sigue en el menú de arranque, y el equipo puede intentar arrancarlo. Actualiza el menú antes de reiniciar."
+
+msgid "KUA can update it now. Changes made by hand in /boot/grub/grub.cfg are lost, and a copy of the old file is kept as grub.cfg.kua-old."
+msgstr "KUA puede actualizarlo ahora. Se pierden los cambios hechos a mano en /boot/grub/grub.cfg, y se guarda una copia del archivo anterior como grub.cfg.kua-old."
+
+msgid "The boot menu still has a kernel that was removed."
+msgstr "El menú de arranque todavía tiene un kernel que se eliminó."
+
+msgid "Update the boot menu?"
+msgstr "¿Actualizar el menú de arranque?"
+
+msgid "The check failed"
+msgstr "La comprobación falló"
+
+msgid "/ and /boot"
+msgstr "/ y /boot"
+
+msgid "Update the boot menu"
+msgstr "Actualizar el menú de arranque"
+
+msgid "Updating the boot menu..."
+msgstr "Actualizando el menú de arranque..."
+
+msgid "Boot menu updated"
+msgstr "Menú de arranque actualizado"
+
+msgid "The boot menu has the kernels that are installed now."
+msgstr "El menú de arranque tiene los kernels que están instalados ahora."
 
 msgid "The kernel was removed."
 msgstr "Se eliminó el kernel."
@@ -200,5 +269,77 @@ msgstr "Solo quedaría un kernel, así que no habría alternativa si no arranca.
 msgid "This kernel is of another flavour than the running one."
 msgstr "Este kernel es de otra variante que el que está en uso."
 
+msgid "These installed packages will be upgraded too: {}."
+msgstr "También se actualizarán estos paquetes instalados: {}."
+
 msgid "The free space could not be checked."
 msgstr "No se pudo comprobar el espacio libre."
+
+msgid "Set as default"
+msgstr "Usar por defecto"
+
+msgid "Start once"
+msgstr "Iniciar una vez"
+
+msgid "Always the newest"
+msgstr "Siempre el más nuevo"
+
+msgid "Startup options of {}"
+msgstr "Opciones de arranque de {}"
+
+msgid "This kernel starts by default."
+msgstr "Este kernel arranca por defecto."
+
+msgid "Choose which kernel starts."
+msgstr "Elegir qué kernel arranca."
+
+msgid "Default"
+msgstr "Por defecto"
+
+msgid "This kernel is the default one. Choose another default first."
+msgstr "Este es el kernel por defecto. Elige otro antes."
+
+msgid "Another kernel is set as the default, so this one will not start by itself."
+msgstr "Hay otro kernel por defecto, así que este no arrancará por sí solo."
+
+msgid "This kernel was not found in the boot menu of GRUB."
+msgstr "No se encontró este kernel en el menú de arranque de GRUB."
+
+msgid "GRUB cannot write to the disk of /boot, so this kernel would start every time and not once."
+msgstr "GRUB no puede escribir en el disco de /boot, así que este kernel arrancaría siempre y no una sola vez."
+
+msgid "Start this kernel by default?"
+msgstr "¿Usar este kernel por defecto?"
+
+msgid "Start this kernel once?"
+msgstr "¿Iniciar este kernel una vez?"
+
+msgid "Always start the newest kernel?"
+msgstr "¿Iniciar siempre el kernel más nuevo?"
+
+msgid "New kernels will not start by themselves until you set another default or choose the newest one again."
+msgstr "Los kernels nuevos no arrancarán por sí solos hasta que elijas otro por defecto o vuelvas a usar siempre el más nuevo."
+
+msgid "It starts on the next restart only. After that the usual kernel starts again."
+msgstr "Arranca solo en el próximo reinicio. Después vuelve a arrancar el kernel habitual."
+
+msgid "What you chose to start is forgotten. The settings of the system count again, which normally start the newest kernel."
+msgstr "Se olvida lo que elegiste para arrancar. Vuelve a valer la configuración del sistema, que normalmente inicia el kernel más nuevo."
+
+msgid "Changing the startup..."
+msgstr "Cambiando el arranque..."
+
+msgid "Startup changed"
+msgstr "Arranque cambiado"
+
+msgid "Another kernel is the default one. To use the new one, set it as default or start it once from the installed kernels."
+msgstr "Hay otro kernel por defecto. Para usar el nuevo, elígelo por defecto o inícialo una vez desde los kernels instalados."
+
+msgid "This kernel starts from now on, also when a newer one is installed."
+msgstr "Este kernel arrancará a partir de ahora, también cuando se instale uno más nuevo."
+
+msgid "Restart the computer to use it. After that the usual kernel starts again."
+msgstr "Reinicia el equipo para usarlo. Después vuelve a arrancar el kernel habitual."
+
+msgid "The settings of the system count again."
+msgstr "Vuelve a valer la configuración del sistema."

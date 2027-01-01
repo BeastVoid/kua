@@ -2,6 +2,7 @@
 
 use std::io::{ErrorKind, Read};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -18,6 +19,11 @@ const POLL: Duration = Duration::from_millis(10);
 /// How long the outputs must be quiet after a command ended, if something it started
 /// still holds them open.
 const GRACE: Duration = Duration::from_millis(500);
+/// How long a command that is stopped has to clean up. It gets the signal of Ctrl+C, the one
+/// that makes `pacman` delete the file that locks its database. That file would block every
+/// change after it.
+#[cfg(unix)]
+const CLEAN_UP: Duration = Duration::from_secs(5);
 
 /// Result of a finished command.
 #[derive(Debug, Clone, Default)]
@@ -29,6 +35,11 @@ pub struct CommandOutput {
 
 pub trait CommandRunner {
     fn run(&self, program: &str, args: &[&str]) -> Result<CommandOutput, BackendError>;
+
+    /// Runs a command also if the user cancelled, to clean up after the one that was stopped.
+    fn run_anyway(&self, program: &str, args: &[&str]) -> Result<CommandOutput, BackendError> {
+        self.run(program, args)
+    }
 
     /// Runs a command that takes long, such as an installation, and hands each line it
     /// prints to `on_line` as soon as it is printed. Returns whether it succeeded.
@@ -60,6 +71,8 @@ const MAX_LINE: usize = 16 * 1024;
 pub struct SystemRunner {
     timeout: Duration,
     max_output: usize,
+    /// Stops the command when it becomes true.
+    cancel: Option<&'static AtomicBool>,
 }
 
 impl Default for SystemRunner {
@@ -67,6 +80,7 @@ impl Default for SystemRunner {
         Self {
             timeout: DEFAULT_TIMEOUT,
             max_output: DEFAULT_MAX_OUTPUT,
+            cancel: None,
         }
     }
 }
@@ -82,6 +96,16 @@ impl SystemRunner {
     pub fn with_max_output(mut self, max_output: usize) -> Self {
         self.max_output = max_output;
         self
+    }
+
+    /// Lets the user stop commands, so only for those that change nothing.
+    pub fn with_cancel(mut self, cancel: &'static AtomicBool) -> Self {
+        self.cancel = Some(cancel);
+        self
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
     }
 }
 
@@ -109,6 +133,9 @@ impl SystemRunner {
             message,
         };
 
+        if self.is_cancelled() {
+            return Err(BackendError::Cancelled);
+        }
         let mut command = Command::new(program);
         command
             .args(args)
@@ -167,6 +194,13 @@ impl SystemRunner {
                     }
                 }
             }
+            // Also if it just ended well, as the user was told that nothing changes.
+            if self.is_cancelled() {
+                if status.is_none() {
+                    stop(&mut child);
+                }
+                return Err(BackendError::Cancelled);
+            }
             let late = Instant::now() >= deadline;
             match status {
                 // The exit of the command counts, not the end of its output: a process it
@@ -203,6 +237,14 @@ impl CommandRunner for SystemRunner {
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
         })
+    }
+
+    fn run_anyway(&self, program: &str, args: &[&str]) -> Result<CommandOutput, BackendError> {
+        let runner = Self {
+            cancel: None,
+            ..*self
+        };
+        runner.run(program, args)
     }
 
     /// The timeout counts for the whole command, so it should be long for installations.
@@ -264,16 +306,25 @@ fn read_in_background(
     });
 }
 
-/// Kills the command and the processes it started, and collects its exit status, so that
-/// no zombie is left. Only for a command whose status was not collected yet, as its id
-/// can belong to another process afterwards.
+/// Asks the command and the processes it started to end, kills them if they do not, and
+/// collects its exit status, so that no zombie is left. Only for a command whose status was
+/// not collected yet, as its id can belong to another process afterwards.
 fn stop(child: &mut Child) {
     // These fail if the command already ended, which is the wanted state anyway.
     #[cfg(unix)]
-    let _ = rustix::process::kill_process_group(
-        rustix::process::Pid::from_child(child),
-        rustix::process::Signal::KILL,
-    );
+    {
+        use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
+
+        let pid = Pid::from_child(child);
+        let _ = kill_process_group(pid, Signal::INT);
+        // Looks without collecting the status, so that the id stays taken.
+        let look = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        let deadline = Instant::now() + CLEAN_UP;
+        while matches!(waitid(WaitId::Pid(pid), look), Ok(None)) && Instant::now() < deadline {
+            thread::sleep(POLL);
+        }
+        let _ = kill_process_group(pid, Signal::KILL);
+    }
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -382,6 +433,45 @@ mod tests {
                 "took {}s",
                 seconds_since(start)
             );
+        }
+
+        #[test]
+        fn a_command_can_clean_up_before_it_is_stopped() {
+            let runner = SystemRunner::default().with_timeout(Duration::from_millis(1000));
+            let script = "trap 'echo cleaned; exit' INT; echo ready; while :; do sleep 0.1; done";
+            let file = std::env::temp_dir().join(format!("kua-clean-{}", std::process::id()));
+            let script = script.replace("echo cleaned", &format!("echo ok > {}", file.display()));
+            assert!(shell(&runner, &script).is_err());
+            let text = fs::read_to_string(&file);
+            let _ = fs::remove_file(&file);
+            assert_eq!(text.unwrap(), "ok\n");
+        }
+
+        #[test]
+        fn a_command_that_does_not_want_to_end_is_killed() {
+            let runner = SystemRunner::default().with_timeout(Duration::from_millis(500));
+            let start = Instant::now();
+            assert!(shell(&runner, "trap '' INT; while :; do sleep 0.1; done").is_err());
+            assert!(seconds_since(start) >= CLEAN_UP.as_secs_f64());
+            assert!(seconds_since(start) < 20.0);
+        }
+
+        #[test]
+        fn a_command_can_be_cancelled() {
+            static CANCEL: AtomicBool = AtomicBool::new(false);
+            let runner = SystemRunner::default().with_cancel(&CANCEL);
+            assert!(shell(&runner, "true").is_ok());
+            let start = Instant::now();
+            let result = runner.run_streaming("/bin/sh", &["-c", "echo go; sleep 30"], &mut |_| {
+                CANCEL.store(true, Ordering::Relaxed)
+            });
+            assert_eq!(result, Err(BackendError::Cancelled));
+            assert!(seconds_since(start) < 10.0);
+            // The next one does not even start.
+            let file = std::env::temp_dir().join(format!("kua-cancel-{}", std::process::id()));
+            let result = shell(&runner, &format!("touch {}", file.display()));
+            assert!(matches!(result, Err(BackendError::Cancelled)));
+            assert!(!file.exists());
         }
 
         #[test]

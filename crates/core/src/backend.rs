@@ -21,6 +21,14 @@ pub struct InstallSize {
     pub installed: u64,
 }
 
+/// What installing a kernel would do, as the package manager says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallPlan {
+    pub size: InstallSize,
+    /// Installed packages that would be upgraded too, as the kernel needs a newer version.
+    pub upgrades: Vec<String>,
+}
+
 /// Why a backend could not answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendError {
@@ -28,6 +36,8 @@ pub enum BackendError {
     Command { program: String, message: String },
     /// The output of a command was not understood.
     Parse(String),
+    /// The user stopped the command.
+    Cancelled,
 }
 
 impl fmt::Display for BackendError {
@@ -35,6 +45,7 @@ impl fmt::Display for BackendError {
         match self {
             Self::Command { program, message } => write!(f, "{program} failed: {message}"),
             Self::Parse(text) => write!(f, "unexpected output: {text}"),
+            Self::Cancelled => f.write_str("it was cancelled"),
         }
     }
 }
@@ -54,18 +65,24 @@ pub trait Backend {
     /// The variant of `kernel`, such as `generic`. Empty if it has none.
     fn flavour(&self, kernel: &Kernel) -> String;
 
-    /// Whether `kernel` is the one reported by `uname -r` as `release`.
+    /// Whether both are the same kernel, so that one is not offered when the other is
+    /// installed. By version, as the installed package can be the unsigned build.
+    fn is_same(&self, one: &Kernel, other: &Kernel) -> bool {
+        one.version == other.version
+    }
+
+    /// Whether `kernel` is the one that `uname -r` reports as `release` when it runs.
     fn is_running(&self, kernel: &Kernel, release: &str) -> bool;
 
     /// What installing `kernel` would download and write, asked from the package
     /// manager without installing anything. `None` if it cannot tell, and an error if the
     /// installation would fail. It includes the packages that the running kernel, with
     /// `release`, has too.
-    fn install_size(
+    fn install_plan(
         &self,
         _kernel: &Kernel,
         _release: &str,
-    ) -> Result<Option<InstallSize>, BackendError> {
+    ) -> Result<Option<InstallPlan>, BackendError> {
         Ok(None)
     }
 
