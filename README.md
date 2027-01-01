@@ -56,16 +56,20 @@ the log in `/var/log/kua`.
 
 ### Arch and derivatives
 
-Build the package `kua` from the [AUR](https://aur.archlinux.org/packages/kua), with a helper such as
-`paru -S kua` or `yay -S kua`, or by hand:
+> **Warning: KUA is not in the AUR.** A package with its name there is not made by this project, so do
+> not install it.
+
+Build the package from this repository. Run as a normal user:
 
 ```sh
-git clone https://aur.archlinux.org/kua.git
-cd kua
+sudo pacman -S --needed base-devel git
+git clone --depth 1 https://github.com/BeastVoid/kua.git
+cd kua/contrib/release/arch
 makepkg -si
 ```
 
-It compiles KUA, which takes some minutes. To remove it: `sudo pacman -R kua`.
+It compiles the latest version of KUA, which takes some minutes. To update KUA, delete the `kua` folder
+and do the same again. To remove it: `sudo pacman -R kua`.
 
 If `pacman` says that `kua-helper` exists in the filesystem, you installed it before from the archive:
 remove that one first with `sudo sh contrib/install-helper.sh --uninstall`.

@@ -59,16 +59,20 @@ conserva el registro en `/var/log/kua`.
 
 ### Arch y derivadas
 
-Compila el paquete `kua` del [AUR](https://aur.archlinux.org/packages/kua), con un asistente como
-`paru -S kua` o `yay -S kua`, o a mano:
+> **Aviso: KUA no está en el AUR.** Si allí hay un paquete con su nombre, no es de este proyecto, así que
+> no lo instales.
+
+Compila el paquete desde este repositorio. Ejecuta como usuario normal:
 
 ```sh
-git clone https://aur.archlinux.org/kua.git
-cd kua
+sudo pacman -S --needed base-devel git
+git clone --depth 1 https://github.com/BeastVoid/kua.git
+cd kua/contrib/release/arch
 makepkg -si
 ```
 
-Esto compila KUA, lo que tarda unos minutos. Para eliminarlo: `sudo pacman -R kua`.
+Esto compila la última versión de KUA, lo que tarda unos minutos. Para actualizar KUA, borra la carpeta
+`kua` y vuelve a hacer lo mismo. Para eliminarlo: `sudo pacman -R kua`.
 
 Si `pacman` dice que `kua-helper` ya existe en el sistema de archivos, es que lo instalaste antes desde el
 archivo comprimido: elimina primero ese con `sudo sh contrib/install-helper.sh --uninstall`.
