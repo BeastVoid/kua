@@ -41,12 +41,12 @@ Las máquinas virtuales funcionan.
 
 Descarga la última versión desde la
 [página de versiones de GitHub](https://github.com/BeastVoid/kua/releases).
-Funciona en sistemas x86_64 como Ubuntu 22.04, Linux Mint 21, Debian 12, Fedora 45 y versiones
-posteriores.
+Funciona en sistemas x86_64 como Ubuntu 22.04, Linux Mint 21, Debian 12, Fedora 45, Nobara 44 y
+versiones posteriores.
 
 ### Paquete (recomendado)
 
-1. Descarga el archivo que termina en `.deb`, o en `.rpm` para Fedora.
+1. Descarga el archivo que termina en `.deb`, o en `.rpm` para Fedora y Nobara.
 2. Ábrelo con doble clic e instálalo. Si no funciona, o el instalador se cierra sin instalar KUA, abre
    una terminal en la carpeta de descargas y ejecuta `sudo apt install ./KUA-*-x86_64.deb`, o
    `sudo dnf install ./KUA-*-x86_64.rpm` en Fedora.
@@ -275,7 +275,7 @@ KUA se prueba en seis máquinas virtuales, que cubren todos los gestores de paqu
 | 0.1 | Preparación del proyecto y detección del sistema | Hecho |
 | 0.2 | Interfaz gráfica de solo lectura | Hecho |
 | 0.3 | Instalar y eliminar kernels con `apt` | Hecho |
-| 0.4 | Compatibilidad con `dnf` y `pacman`, kernel por defecto con GRUB | Previsto |
+| 0.4 | Compatibilidad con `dnf` y `pacman`, kernel por defecto con GRUB | Hecho |
 | 0.5 | Kernel por defecto con systemd-boot, Limine y rEFInd, comprobación de controladores, módulos | Previsto |
 | 0.6 | Kernels RC/beta y fuentes alternativas (desactivados de forma predeterminada) | Previsto |
 | 1.0 | Versión en AppImage | Previsto |
