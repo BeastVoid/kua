@@ -504,6 +504,7 @@ export component MainWindow inherits Window {
     in property <string> distro;
     in property <string> kernel;
     in property <string> architecture;
+    in property <string> boot-loader;
     in property <string> package-manager;
     in property <UnsupportedReason> unsupported-reason;
     // The program runs as root.
@@ -686,6 +687,11 @@ export component MainWindow inherits Window {
             InfoRow {
                 label: @tr("Architecture");
                 value: root.architecture != "" ? root.architecture : @tr("Unknown");
+            }
+
+            InfoRow {
+                label: @tr("Boot loader");
+                value: root.boot-loader != "" ? root.boot-loader : @tr("Unknown");
             }
 
             InfoRow {

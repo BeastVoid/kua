@@ -1,10 +1,10 @@
-//! Detection of the distro, architecture, kernel and environment.
+//! Detection of the distro, architecture, kernel, boot loader and environment.
 
 use std::fmt;
 use std::fs;
 use std::path::Path;
 
-use crate::OsRelease;
+use crate::{boot_loader, BootLoader, OsRelease};
 
 /// Package manager family supported by KUA.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +71,8 @@ pub struct System {
     pub os: OsRelease,
     pub kernel: String,
     pub arch: String,
+    /// `None` if it is not one that KUA knows, or if it is not sure.
+    pub boot_loader: Option<BootLoader>,
     pub support: Result<Family, Unsupported>,
 }
 
@@ -92,6 +94,7 @@ pub fn detect(root: &Path) -> System {
         os,
         kernel,
         arch,
+        boot_loader: boot_loader(root),
         support,
     }
 }

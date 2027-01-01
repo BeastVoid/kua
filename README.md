@@ -32,8 +32,8 @@ Virtual machines work.
 > distro add them to the boot menu. With systemd-boot, Limine, rEFInd or another boot loader, check
 > that a new kernel is in the menu before you remove an old one. KUA only checks it with `pacman`,
 > for GRUB, Limine and systemd-boot, and tells you after a change if the menu is not right.
-> Choosing the [default kernel](#default-kernel) only works with GRUB on Debian-based systems. If you
-> replaced GRUB and its files are still there, KUA can show that option, but it has no effect.
+> Choosing the [default kernel](#default-kernel) only works with GRUB on Debian-based systems.
+> KUA shows which boot loader started the system, or "Unknown" if it is not sure.
 
 ## Download
 

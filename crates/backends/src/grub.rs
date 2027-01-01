@@ -11,7 +11,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use kua_core::protocol::Action;
-use kua_core::{Kernel, Problem};
+use kua_core::{boot_loader, BootLoader, Kernel, Problem};
 
 use crate::apt::release_of;
 use crate::language::{in_language, system_language, ENV};
@@ -31,20 +31,9 @@ const ENVIRONMENT: &str = "/boot/grub/grubenv";
 const SETTINGS: &str = "/etc/default/grub.d";
 /// Named to be read after the other files, as the last value counts.
 const SETTING: &str = "zz-kua.cfg";
-/// What a boot loader with this interface tells about itself, with UEFI.
-pub(crate) const LOADER: &str =
-    "/sys/firmware/efi/efivars/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
 
 /// The file systems that GRUB is known to write to, as `grub-probe` and `findmnt` call them.
 const WRITABLE: [&str; 6] = ["ext2", "ext3", "ext4", "fat", "vfat", "xfs"];
-
-/// What the boot loader says that it is, if it does.
-pub(crate) fn loader_name(root: &Path) -> Option<String> {
-    let bytes = fs::read(root.join(LOADER.trim_start_matches('/'))).ok()?;
-    // Some flags, and then text of two bytes for each letter.
-    let name: Vec<u8> = bytes.into_iter().filter(|byte| *byte != 0).collect();
-    Some(String::from_utf8_lossy(&name).into_owned())
-}
 
 #[derive(Debug, Clone)]
 pub struct Grub<R = SystemRunner> {
@@ -69,10 +58,9 @@ impl<R: CommandRunner> Grub<R> {
 
     /// Whether GRUB starts this system, as far as can be known. Needs no root.
     pub fn is_used(&self) -> bool {
-        // systemd-boot leaves the files of GRUB where they are. GRUB may not say its name.
-        let other = loader_name(&self.root).is_some_and(|name| !name.contains("GRUB"));
         let programs = [UPDATE_GRUB, GRUB_REBOOT, CONFIG];
-        !other && programs.iter().all(|file| self.path(file).exists())
+        boot_loader(&self.root) == Some(BootLoader::Grub)
+            && programs.iter().all(|file| self.path(file).exists())
     }
 
     /// The release of the kernel that the user chose to start by default. Needs no root, as
@@ -407,7 +395,7 @@ fn default_of(config: &str) -> Option<&str> {
 mod tests {
     use std::cell::RefCell;
 
-    use kua_core::{BackendError, KernelVersion};
+    use kua_core::{BackendError, KernelVersion, LOADER_INFO};
 
     use crate::language::tests::real_command;
     use crate::CommandOutput;
@@ -764,7 +752,7 @@ mod tests {
         let grub = system.grub();
         let loader = |name: &str| {
             let text: String = name.chars().flat_map(|c| [c, '\0']).collect();
-            system.write(LOADER, &format!("\u{6}\0\0\0{text}\0\0"));
+            system.write(LOADER_INFO, &format!("\u{6}\0\0\0{text}\0\0"));
         };
         assert!(grub.is_used());
         loader("GRUB 2.12-9+deb13u4");
@@ -775,7 +763,7 @@ mod tests {
             let refusal = grub.refusal(action, &kernel("7.3.0-9-generic"), true);
             assert_eq!(refusal, Some(Problem::NotInBootMenu));
         }
-        fs::remove_file(system.file(LOADER)).unwrap();
+        fs::remove_file(system.file(LOADER_INFO)).unwrap();
         // Fedora has no `update-grub`.
         fs::remove_file(system.file(UPDATE_GRUB)).unwrap();
         assert!(!grub.is_used());

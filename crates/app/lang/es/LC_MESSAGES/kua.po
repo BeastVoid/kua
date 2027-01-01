@@ -44,6 +44,9 @@ msgstr "Kernel en uso"
 msgid "Architecture"
 msgstr "Arquitectura"
 
+msgid "Boot loader"
+msgstr "Gestor de arranque"
+
 msgid "Package manager"
 msgstr "Gestor de paquetes"
 

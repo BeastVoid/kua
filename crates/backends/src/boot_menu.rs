@@ -4,9 +4,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use kua_core::Kernel;
+use kua_core::{boot_loader, limine_files, BootLoader, Kernel, BOOT_PLACES};
 
-use crate::grub::loader_name;
 use crate::language::{in_language, system_language, ENV};
 use crate::CommandRunner;
 
@@ -14,18 +13,6 @@ const GRUB_MENU: &str = "boot/grub/grub.cfg";
 // An absolute path, so that `PATH` cannot replace the program.
 const GRUB_MKCONFIG: &str = "/usr/bin/grub-mkconfig";
 
-/// Where the partition that UEFI starts from can be mounted. `/boot` is also the place of
-/// the kernels without one.
-const PLACES: [&str; 3] = ["boot", "efi", "boot/efi"];
-/// Where Limine looks for its settings.
-const LIMINE: [&str; 6] = [
-    "limine.conf",
-    "limine/limine.conf",
-    "boot/limine.conf",
-    "EFI/limine/limine.conf",
-    "EFI/BOOT/limine.conf",
-    "EFI/arch-limine/limine.conf",
-];
 /// What starts a line with the image of a kernel, for Limine, GRUB and systemd-boot.
 const KEYS: [&str; 8] = [
     "path",
@@ -41,16 +28,14 @@ const KEYS: [&str; 8] = [
 /// Whether the menu has a kernel with one of the `names`: its package or its release. `None`
 /// if it is not sure which boot loader starts the system, or its menu was not found.
 pub(crate) fn is_in_menu(root: &Path, names: &[&str]) -> Option<bool> {
-    let limine = limine_files(root);
-    let grub: Vec<PathBuf> = [root.join(GRUB_MENU)]
-        .into_iter()
-        .filter(|file| file.exists())
-        .collect();
     let mut images = Vec::new();
-    let files = match loader_name(root).map(|name| name.to_lowercase()) {
-        Some(name) if name.contains("limine") => limine,
-        Some(name) if name.contains("grub") => grub,
-        Some(name) if name.contains("systemd-boot") => {
+    let files = match boot_loader(root)? {
+        BootLoader::Grub => [root.join(GRUB_MENU)]
+            .into_iter()
+            .filter(|file| file.exists())
+            .collect(),
+        BootLoader::Limine => limine_files(root),
+        BootLoader::SystemdBoot => {
             // It also shows the images here that have no file with settings.
             images = files_in(root, "EFI/Linux", "efi")
                 .iter()
@@ -58,12 +43,7 @@ pub(crate) fn is_in_menu(root: &Path, names: &[&str]) -> Option<bool> {
                 .collect();
             files_in(root, "loader/entries", "conf")
         }
-        Some(_) => return None,
-        // Not every one tells its name, and none does without UEFI. The files of one that is
-        // not in use any more can be there too.
-        None if grub.is_empty() => limine,
-        None if limine.is_empty() => grub,
-        None => return None,
+        BootLoader::Refind => return None,
     };
     if files.is_empty() && images.is_empty() {
         return None;
@@ -82,10 +62,7 @@ fn has_one(images: &[String], names: &[&str]) -> bool {
 /// Whether [`update_menu`] is for this system: GRUB starts it, as far as can be known. Needs
 /// no root.
 pub fn can_update_menu(root: &Path) -> bool {
-    let is_grub = match loader_name(root) {
-        Some(name) => name.to_lowercase().contains("grub"),
-        None => limine_files(root).is_empty(),
-    };
+    let is_grub = boot_loader(root) == Some(BootLoader::Grub);
     let program = root.join(GRUB_MKCONFIG.trim_start_matches('/'));
     is_grub && root.join(GRUB_MENU).exists() && program.exists()
 }
@@ -161,16 +138,8 @@ fn make_menu(
     replace().map_err(|error: std::io::Error| format!("could not replace the menu: {error}"))
 }
 
-fn limine_files(root: &Path) -> Vec<PathBuf> {
-    PLACES
-        .iter()
-        .flat_map(|place| LIMINE.map(|file| root.join(place).join(file)))
-        .filter(|file| file.exists())
-        .collect()
-}
-
 fn files_in(root: &Path, folder: &str, ending: &str) -> Vec<PathBuf> {
-    PLACES
+    BOOT_PLACES
         .iter()
         .filter_map(|place| fs::read_dir(root.join(place).join(folder)).ok())
         .flat_map(|entries| entries.flatten().map(|entry| entry.path()))
@@ -210,9 +179,8 @@ fn is_image_of(image: &str, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use kua_core::{BackendError, KernelVersion};
+    use kua_core::{BackendError, KernelVersion, LOADER_INFO};
 
-    use crate::grub::LOADER;
     use crate::pacman::tests::FakeRoot;
     use crate::CommandOutput;
 
@@ -229,10 +197,7 @@ mod tests {
     /// As UEFI keeps it: flags, and two bytes for each letter.
     fn set_loader(root: &FakeRoot, name: &str) {
         let wide: String = name.chars().flat_map(|c| [c, '\0']).collect();
-        root.write(
-            LOADER.trim_start_matches('/'),
-            &format!("\u{6}\0\0\0{wide}\0\0"),
-        );
+        root.write(LOADER_INFO, &format!("\u{6}\0\0\0{wide}\0\0"));
     }
 
     /// From CachyOS, shorter. The last entry is a snapshot, which can have a removed kernel.
