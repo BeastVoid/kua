@@ -34,8 +34,8 @@ Las máquinas virtuales funcionan.
 > otro gestor de arranque, comprueba que el kernel nuevo esté en el menú antes de eliminar uno anterior.
 > KUA solo lo comprueba con `pacman`, para GRUB, Limine y systemd-boot, y te avisa después de un cambio
 > si el menú no está bien. Elegir el [kernel por defecto](#kernel-por-defecto) solo funciona con GRUB en
-> sistemas basados en Debian. Si reemplazaste GRUB y sus archivos siguen ahí, KUA puede mostrar esa
-> opción, pero no tiene efecto.
+> sistemas basados en Debian.
+> KUA muestra qué gestor de arranque inició el sistema, o "Desconocido" si no está seguro.
 
 ## Descarga
 

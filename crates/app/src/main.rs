@@ -29,6 +29,7 @@ struct Summary {
     distro: String,
     kernel: String,
     architecture: String,
+    boot_loader: String,
     /// Empty when the system is not supported.
     package_manager: String,
     unsupported: Option<Unsupported>,
@@ -40,6 +41,10 @@ impl Summary {
             distro: system.os.pretty_name.clone(),
             kernel: system.kernel.clone(),
             architecture: system.arch.clone(),
+            boot_loader: system
+                .boot_loader
+                .map(|l| l.to_string())
+                .unwrap_or_default(),
             package_manager: system.support.map(|f| f.to_string()).unwrap_or_default(),
             unsupported: system.support.err(),
         }
@@ -58,6 +63,7 @@ impl Summary {
         println!("Distro:          {}", or_unknown(&self.distro));
         println!("Kernel:          {}", or_unknown(&self.kernel));
         println!("Architecture:    {}", or_unknown(&self.architecture));
+        println!("Boot loader:     {}", or_unknown(&self.boot_loader));
         match self.unsupported {
             Some(reason) => println!("Unsupported:     {reason}"),
             None => println!("Package manager: {}", self.package_manager),
@@ -384,6 +390,7 @@ fn main() -> Result<(), slint::PlatformError> {
     window.set_distro(summary.distro.into());
     window.set_kernel(summary.kernel.into());
     window.set_architecture(summary.architecture.into());
+    window.set_boot_loader(summary.boot_loader.into());
     window.set_package_manager(summary.package_manager.into());
     window.set_unsupported_reason(reason(summary.unsupported));
     // KUA should not run as root: it asks for the password only when a change needs it.
@@ -466,7 +473,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
 #[cfg(test)]
 mod tests {
-    use kua_core::OsRelease;
+    use kua_core::{BootLoader, OsRelease};
 
     use super::*;
 
@@ -475,6 +482,7 @@ mod tests {
             os: OsRelease::default(),
             kernel: "6.12.0".to_string(),
             arch: "x86_64".to_string(),
+            boot_loader: Some(BootLoader::SystemdBoot),
             support,
         }
     }
@@ -484,6 +492,7 @@ mod tests {
         let summary = Summary::new(&system(Ok(Family::Apt)));
         assert_eq!(summary.package_manager, "apt");
         assert_eq!(summary.distro, "");
+        assert_eq!(summary.boot_loader, "systemd-boot");
         assert_eq!(summary.unsupported, None);
     }
 
