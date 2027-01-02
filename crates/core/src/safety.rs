@@ -81,8 +81,8 @@ pub struct Facts {
     /// What the package manager says the kernel to install takes. Without it, fixed
     /// amounts are needed.
     pub install_size: Option<InstallSize>,
-    /// The release of the kernel that the user chose to start by default, if any.
-    pub default_release: Option<String>,
+    /// The package of the kernel that the user chose to start by default, if any.
+    pub default_package: Option<String>,
 }
 
 /// What an installation needs on each area.
@@ -200,6 +200,8 @@ pub enum Problem {
     NotInBootMenu,
     /// Warns: the boot menu still has a kernel that was removed, and may try to start it.
     StillInBootMenu,
+    /// Blocks: the system chooses the kernel that starts, for now or always.
+    BootManaged,
     /// Blocks: GRUB cannot write to its disk, so a kernel for one start would stay.
     OnceWouldStay,
 }
@@ -234,8 +236,7 @@ fn check_remove(backend: &dyn Backend, facts: &Facts, kernel: &Kernel, report: &
     if backend.is_running(kernel, &facts.running_release) {
         report.blocks.push(Problem::RunningKernel);
     }
-    let default = facts.default_release.as_deref();
-    if default.is_some_and(|release| backend.is_running(kernel, release)) {
+    if facts.default_package.as_ref() == Some(&kernel.package) {
         report.blocks.push(Problem::DefaultKernel);
     }
     match facts.installed.len() - 1 {
@@ -265,7 +266,7 @@ fn check_install(backend: &dyn Backend, facts: &Facts, kernel: &Kernel, report: 
     if running.is_some_and(|r| backend.flavour(r) != backend.flavour(kernel)) {
         report.warnings.push(Problem::OtherFlavour);
     }
-    if facts.default_release.is_some() {
+    if facts.default_package.is_some() {
         report.warnings.push(Problem::OtherDefault);
     }
 }
@@ -382,7 +383,7 @@ mod tests {
             disk: Some(layout(2048 * MIB, 20_000 * MIB)),
             boot_files: Vec::new(),
             install_size: None,
-            default_release: None,
+            default_package: None,
         }
     }
 
@@ -393,7 +394,7 @@ mod tests {
             check(&FakeBackend, facts, Operation::Remove(&kernel(release))).blocks
         };
         assert!(remove(&facts, "7.3.0-9-generic").is_empty());
-        facts.default_release = Some("7.3.0-9-generic".to_string());
+        facts.default_package = Some(kernel("7.3.0-9-generic").package);
         assert_eq!(remove(&facts, "7.3.0-9-generic"), [Problem::DefaultKernel]);
         assert!(remove(&facts, "7.3.0-19-generic").is_empty());
     }
@@ -405,7 +406,7 @@ mod tests {
         let warnings =
             |facts: &Facts| check(&FakeBackend, facts, Operation::Install(&new)).warnings;
         assert!(warnings(&facts).is_empty());
-        facts.default_release = Some(RUNNING.to_string());
+        facts.default_package = Some(kernel(RUNNING).package);
         assert_eq!(warnings(&facts), [Problem::OtherDefault]);
     }
 

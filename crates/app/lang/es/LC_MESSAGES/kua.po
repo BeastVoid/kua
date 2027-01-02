@@ -218,6 +218,12 @@ msgstr "KUA puede actualizarlo ahora. Se pierden los cambios hechos a mano en /b
 msgid "The boot menu still has a kernel that was removed."
 msgstr "El menú de arranque todavía tiene un kernel que se eliminó."
 
+msgid "The system is choosing the kernel now, for an update that is not finished or for Easy Anti-Cheat. Restart if there was an update, and try again."
+msgstr "El sistema está eligiendo el kernel ahora, por una actualización sin terminar o por Easy Anti-Cheat. Reinicia si hubo una actualización, y prueba otra vez."
+
+msgid "The boot menu is made again. Changes made by hand in /boot/grub/grub.cfg are lost, and a copy of the old file is kept as grub.cfg.kua-old."
+msgstr "Se vuelve a crear el menú de arranque. Se pierden los cambios hechos a mano en /boot/grub/grub.cfg, y se guarda una copia del archivo anterior como grub.cfg.kua-old."
+
 msgid "Update the boot menu?"
 msgstr "¿Actualizar el menú de arranque?"
 

@@ -387,7 +387,7 @@ mod tests {
             disk: Some(DiskSpace::single(50 << 30)),
             boot_files: Vec::new(),
             install_size: None,
-            default_release: None,
+            default_package: None,
         })
     }
 
@@ -484,7 +484,7 @@ mod tests {
     fn refuses_to_remove_the_default_kernel() {
         let recorder = Recorder::default();
         let mut facts = facts(&[RUNNING, "7.3.0-9-generic", "7.3.0-8-generic"]).unwrap();
-        facts.default_release = Some("7.3.0-9-generic".to_string());
+        facts.default_package = Some(kernel("7.3.0-9-generic").package);
         let request = request(Mode::Execute, Action::Remove, "7.3.0-9-generic");
         let (code, lines) = run(&request, &recorder, Ok(facts));
         assert_eq!(code, exit::REFUSED);

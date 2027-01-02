@@ -28,6 +28,22 @@ pub struct PacmanBackend<R = SystemRunner> {
     pub(crate) root: PathBuf,
 }
 
+/// The release and the package of each kernel in the folder of the modules.
+pub(crate) fn on_disk(root: &Path) -> Vec<(String, String)> {
+    let Ok(folders) = fs::read_dir(root.join(MODULES)) else {
+        return Vec::new();
+    };
+    folders
+        .flatten()
+        .filter_map(|folder| {
+            let package = fs::read_to_string(folder.path().join("pkgbase")).ok()?;
+            let release = folder.file_name().into_string().ok()?;
+            Some((release, package.trim().to_string()))
+        })
+        .filter(|(_, package)| is_name(package))
+        .collect()
+}
+
 /// What a removal takes.
 pub(crate) struct Removal {
     /// The kernel and the packages that belong only to it.
@@ -70,20 +86,8 @@ impl<R: CommandRunner> PacmanBackend<R> {
             .collect())
     }
 
-    /// The release and the package of each kernel in the folder of the modules.
     pub(crate) fn on_disk(&self) -> Vec<(String, String)> {
-        let Ok(folders) = fs::read_dir(self.root.join(MODULES)) else {
-            return Vec::new();
-        };
-        folders
-            .flatten()
-            .filter_map(|folder| {
-                let package = fs::read_to_string(folder.path().join("pkgbase")).ok()?;
-                let release = folder.file_name().into_string().ok()?;
-                Some((release, package.trim().to_string()))
-            })
-            .filter(|(_, package)| is_name(package))
-            .collect()
+        on_disk(&self.root)
     }
 
     /// Whether the kernel of `package` has its image and its modules. `pacman` exits well

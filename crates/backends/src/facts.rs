@@ -23,7 +23,7 @@ pub fn gather_facts(
         // Asked for a kernel to install, when there is one.
         install_size: None,
         // Only known with GRUB.
-        default_release: None,
+        default_package: None,
     })
 }
 
