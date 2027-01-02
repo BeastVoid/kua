@@ -6,6 +6,7 @@ use kua_core::protocol::Action;
 use kua_core::{boot_loader, BootLoader, Family, Kernel, Problem};
 
 use crate::grub::Grub;
+use crate::limine::Limine;
 use crate::systemd_boot::SystemdBoot;
 use crate::{CommandRunner, SystemRunner};
 
@@ -14,6 +15,7 @@ pub enum Boot<R = SystemRunner> {
     /// Also for the boot loaders that are not supported, as it says that it is not used.
     Grub(Grub<R>),
     SystemdBoot(SystemdBoot<R>),
+    Limine(Limine<R>),
 }
 
 impl<R: CommandRunner> Boot<R> {
@@ -22,6 +24,7 @@ impl<R: CommandRunner> Boot<R> {
             Some(BootLoader::SystemdBoot) => {
                 Self::SystemdBoot(SystemdBoot::new(runner, root, family))
             }
+            Some(BootLoader::Limine) => Self::Limine(Limine::new(runner, root, family)),
             _ => Self::Grub(Grub::new(runner, root, family)),
         }
     }
@@ -31,6 +34,7 @@ impl<R: CommandRunner> Boot<R> {
         match self {
             Self::Grub(grub) => grub.is_used(),
             Self::SystemdBoot(systemd) => systemd.is_used(),
+            Self::Limine(limine) => limine.is_used(),
         }
     }
 
@@ -39,6 +43,7 @@ impl<R: CommandRunner> Boot<R> {
         match self {
             Self::Grub(grub) => grub.is_default(package),
             Self::SystemdBoot(systemd) => systemd.is_default(package),
+            Self::Limine(limine) => limine.is_default(package),
         }
     }
 
@@ -47,6 +52,7 @@ impl<R: CommandRunner> Boot<R> {
         match self {
             Self::Grub(grub) => grub.has_choice(),
             Self::SystemdBoot(systemd) => systemd.has_choice(),
+            Self::Limine(limine) => limine.has_choice(),
         }
     }
 
@@ -55,6 +61,7 @@ impl<R: CommandRunner> Boot<R> {
         match self {
             Self::Grub(grub) => grub.refusal(action, kernel, as_root),
             Self::SystemdBoot(systemd) => systemd.refusal(action, kernel, as_root),
+            Self::Limine(limine) => limine.refusal(action, kernel, as_root),
         }
     }
 
@@ -66,6 +73,7 @@ impl<R: CommandRunner> Boot<R> {
         match self {
             Self::Grub(grub) => grub.set_default(kernel, progress),
             Self::SystemdBoot(systemd) => systemd.start(kernel, false),
+            Self::Limine(limine) => limine.set_default(kernel),
         }
     }
 
@@ -73,6 +81,7 @@ impl<R: CommandRunner> Boot<R> {
         match self {
             Self::Grub(grub) => grub.start_once(kernel),
             Self::SystemdBoot(systemd) => systemd.start(kernel, true),
+            Self::Limine(limine) => limine.start_once(kernel),
         }
     }
 
@@ -80,6 +89,7 @@ impl<R: CommandRunner> Boot<R> {
         match self {
             Self::Grub(grub) => grub.always_newest(progress),
             Self::SystemdBoot(systemd) => systemd.always_newest(),
+            Self::Limine(limine) => limine.always_newest(),
         }
     }
 
@@ -88,13 +98,15 @@ impl<R: CommandRunner> Boot<R> {
         match self {
             Self::Grub(grub) => grub.forget(kernel),
             Self::SystemdBoot(systemd) => systemd.forget(progress),
+            Self::Limine(limine) => limine.forget(),
         }
     }
 
-    /// A warning if the menu is not right after `action`. Only known with systemd-boot.
+    /// A warning if the menu is not right after `action`. Only known with systemd-boot. With `pacman`, the
+    /// changer checks the others.
     pub fn warning(&self, action: Action, kernel: &Kernel) -> Option<Problem> {
         match self {
-            Self::Grub(_) => None,
+            Self::Grub(_) | Self::Limine(_) => None,
             Self::SystemdBoot(systemd) => systemd.warning(action, kernel),
         }
     }

@@ -317,6 +317,9 @@ msgstr "No se encontró este kernel en el menú de arranque."
 msgid "GRUB cannot write to the disk of /boot, so this kernel would start every time and not once."
 msgstr "GRUB no puede escribir en el disco de /boot, así que este kernel arrancaría siempre y no una sola vez."
 
+msgid "Limine can only start a kernel once on computers that start with UEFI, and this one starts with BIOS."
+msgstr "Limine solo puede iniciar un kernel una vez en equipos que arrancan con UEFI, y este arranca con BIOS."
+
 msgid "Pop!_OS keeps only the two newest kernels in its boot menu, and each installation changes them. So it can start this one once, but not by default."
 msgstr "Pop!_OS solo mantiene los dos kernels más nuevos en su menú de arranque, y cambian con cada instalación. Por eso puede iniciar este una vez, pero no por defecto."
 

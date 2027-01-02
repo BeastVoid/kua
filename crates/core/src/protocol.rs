@@ -211,6 +211,7 @@ fn code(problem: &Problem) -> String {
         Problem::BootManaged => "boot-managed".to_string(),
         Problem::OnceWouldStay => "once-would-stay".to_string(),
         Problem::OnlyOnce => "only-once".to_string(),
+        Problem::OnceNeedsUefi => "once-needs-uefi".to_string(),
     }
 }
 
@@ -249,6 +250,7 @@ fn from_code(text: &str) -> Option<Problem> {
         "boot-managed" => Problem::BootManaged,
         "once-would-stay" => Problem::OnceWouldStay,
         "only-once" => Problem::OnlyOnce,
+        "once-needs-uefi" => Problem::OnceNeedsUefi,
         _ => return None,
     };
     // Nothing may follow the code.
@@ -277,6 +279,7 @@ mod tests {
             Message::Warn(Problem::StillInBootMenu),
             Message::Block(Problem::OnceWouldStay),
             Message::Block(Problem::OnlyOnce),
+            Message::Block(Problem::OnceNeedsUefi),
             Message::Warn(Problem::OtherDefault),
             Message::Warn(Problem::NoFallback),
             Message::Warn(Problem::Upgrades("linux-base,linux-perf".to_string())),

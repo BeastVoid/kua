@@ -207,6 +207,8 @@ pub enum Problem {
     /// Blocks: the entries of the boot menu change with each installation, as on Pop!_OS, so a
     /// default would be another kernel later.
     OnlyOnce,
+    /// Blocks: Limine can only start a kernel once with UEFI, and this system starts with BIOS.
+    OnceNeedsUefi,
 }
 
 /// The outcome of the checks.

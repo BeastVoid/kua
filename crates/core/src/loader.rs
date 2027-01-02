@@ -116,12 +116,31 @@ fn text_of(variable: &[u8]) -> String {
     String::from_utf8_lossy(&bytes).to_lowercase()
 }
 
-/// The files with the settings of Limine, which are also its menu.
+/// The files with the settings of Limine, which are also its menu. Each one once: on FAT, which
+/// ignores case, `/boot/efi/limine` is the same folder as `/boot/EFI/limine`.
 pub fn limine_files(root: &Path) -> Vec<PathBuf> {
+    let mut seen = Vec::new();
     BOOT_PLACES
         .iter()
         .flat_map(|place| LIMINE.map(|file| root.join(place).join(file)))
-        .filter(|file| file.exists())
+        .filter(|file| {
+            let Ok(data) = fs::metadata(file) else {
+                return false;
+            };
+            #[cfg(unix)]
+            let id = {
+                use std::os::unix::fs::MetadataExt;
+                format!("{}:{}", data.dev(), data.ino())
+            };
+            #[cfg(not(unix))]
+            let id = {
+                let _ = data;
+                file.to_string_lossy().to_lowercase()
+            };
+            let new = !seen.contains(&id);
+            seen.push(id);
+            new
+        })
         .collect()
 }
 
@@ -168,6 +187,19 @@ mod tests {
         // Without the options of the kernel, the files count if there is one.
         assert_eq!(found("grub-files", &[GRUB]), grub);
         assert_eq!(found("limine-files", &[LIMINE_CONF]), limine);
+    }
+
+    // A link stands for the other name of the same folder on FAT.
+    #[cfg(unix)]
+    #[test]
+    fn counts_each_file_of_limine_once() {
+        let root = std::env::temp_dir().join(format!("kua-loader-{}-fat", std::process::id()));
+        fs::create_dir_all(root.join("boot/EFI/limine")).unwrap();
+        fs::write(root.join("boot/EFI/limine/limine.conf"), "").unwrap();
+        std::os::unix::fs::symlink("EFI", root.join("boot/efi")).unwrap();
+        let files = limine_files(&root);
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(files, [root.join("boot/EFI/limine/limine.conf")]);
     }
 
     #[test]

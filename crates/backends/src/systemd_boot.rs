@@ -19,13 +19,13 @@ use crate::pacman::on_disk;
 use crate::{apt, dnf, CommandRunner, SystemRunner};
 
 // Absolute paths, so that `PATH` cannot replace the programs.
-const BOOTCTL: &str = "/usr/bin/bootctl";
+pub(crate) const BOOTCTL: &str = "/usr/bin/bootctl";
 const KERNELSTUB: &str = "/usr/bin/kernelstub";
 
 /// A variable of systemd-boot, and the command of `bootctl` that changes it.
-type Choice = (&'static str, &'static str);
+pub(crate) type Choice = (&'static str, &'static str);
 const DEFAULT: Choice = ("LoaderEntryDefault", "set-default");
-const ONCE: Choice = ("LoaderEntryOneShot", "set-oneshot");
+pub(crate) const ONCE: Choice = ("LoaderEntryOneShot", "set-oneshot");
 
 /// An entry of the menu.
 pub(crate) struct Entry {
@@ -226,41 +226,12 @@ impl<R: CommandRunner> SystemdBoot<R> {
         }
     }
 
-    /// Saves an id, or forgets it if it is empty. `bootctl` takes every text, and can also end
-    /// well without a change, so the result is checked.
     fn choose(&self, choice: Choice, id: &str) -> Result<(), String> {
-        if id.is_empty() && self.chosen(choice).is_none() {
-            return Ok(());
-        }
-        match self.runner.run(BOOTCTL, &[choice.1, id]) {
-            Ok(output) if output.success => {}
-            Ok(output) => return Err(format!("bootctl failed: {}", output.stderr.trim())),
-            Err(error) => return Err(error.to_string()),
-        }
-        if self.chosen(choice).unwrap_or_default() == id {
-            Ok(())
-        } else {
-            Err("systemd-boot did not save the choice".to_string())
-        }
+        choose(&self.runner, &self.root, choice, id)
     }
 
-    /// The id that one of the variables has, if it is not empty.
     fn chosen(&self, choice: Choice) -> Option<String> {
-        let file = format!(
-            "sys/firmware/efi/efivars/{}-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f",
-            choice.0
-        );
-        let bytes = fs::read(self.root.join(file)).ok()?;
-        // Four bytes with flags, and then two for each letter.
-        let letters: Vec<u16> = bytes
-            .get(4..)?
-            .as_chunks()
-            .0
-            .iter()
-            .map(|pair| u16::from_le_bytes(*pair))
-            .take_while(|letter| *letter != 0)
-            .collect();
-        (!letters.is_empty()).then(|| String::from_utf16_lossy(&letters))
+        chosen(&self.root, choice)
     }
 
     /// The id of the normal entry of a kernel. Some distros add another one, with an initramfs
@@ -293,25 +264,72 @@ impl<R: CommandRunner> SystemdBoot<R> {
             .any(|file| is_same(copy, &file.path()))
     }
 
-    /// What an entry can call a kernel: its release, or on Arch also its package.
     fn names(&self, package: &str) -> Vec<String> {
-        match self.family {
-            Family::Apt => apt::release_of(package)
-                .map(String::from)
-                .into_iter()
-                .collect(),
-            Family::Dnf => dnf::release_of(package).into_iter().collect(),
-            Family::Pacman => on_disk(&self.root)
-                .into_iter()
-                .filter(|(_, name)| name == package)
-                .map(|(release, _)| release)
-                .chain([package.to_string()])
-                .collect(),
-        }
+        kernel_names(&self.root, self.family, package)
     }
 
     fn path(&self, absolute: &str) -> PathBuf {
         self.root.join(absolute.trim_start_matches('/'))
+    }
+}
+
+/// Saves an id in a variable of the Boot Loader Interface, or forgets it if it is empty. Limine
+/// reads them too. `bootctl` takes every text, and can also end well without a change, so the
+/// result is checked.
+pub(crate) fn choose(
+    runner: &impl CommandRunner,
+    root: &Path,
+    choice: Choice,
+    id: &str,
+) -> Result<(), String> {
+    if id.is_empty() && chosen(root, choice).is_none() {
+        return Ok(());
+    }
+    match runner.run(BOOTCTL, &[choice.1, id]) {
+        Ok(output) if output.success => {}
+        Ok(output) => return Err(format!("bootctl failed: {}", output.stderr.trim())),
+        Err(error) => return Err(error.to_string()),
+    }
+    if chosen(root, choice).unwrap_or_default() == id {
+        Ok(())
+    } else {
+        Err("the boot loader did not save the choice".to_string())
+    }
+}
+
+/// The id that one of the variables has, if it is not empty. Everyone can read them.
+pub(crate) fn chosen(root: &Path, choice: Choice) -> Option<String> {
+    let file = format!(
+        "sys/firmware/efi/efivars/{}-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f",
+        choice.0
+    );
+    let bytes = fs::read(root.join(file)).ok()?;
+    // Four bytes with flags, and then two for each letter.
+    let letters: Vec<u16> = bytes
+        .get(4..)?
+        .as_chunks()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .take_while(|letter| *letter != 0)
+        .collect();
+    (!letters.is_empty()).then(|| String::from_utf16_lossy(&letters))
+}
+
+/// What a menu entry can call a kernel: its release, or on Arch also its package.
+pub(crate) fn kernel_names(root: &Path, family: Family, package: &str) -> Vec<String> {
+    match family {
+        Family::Apt => apt::release_of(package)
+            .map(String::from)
+            .into_iter()
+            .collect(),
+        Family::Dnf => dnf::release_of(package).into_iter().collect(),
+        Family::Pacman => on_disk(root)
+            .into_iter()
+            .filter(|(_, name)| name == package)
+            .map(|(release, _)| release)
+            .chain([package.to_string()])
+            .collect(),
     }
 }
 
