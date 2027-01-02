@@ -101,10 +101,11 @@ impl<R: CommandRunner> PacmanChanger<R> {
     /// Makes the menu of GRUB again, see [`update_menu`].
     pub fn update_menu(&self, progress: &mut dyn FnMut(&str)) -> Result<(), String> {
         let installed = self.backend.installed().map_err(|e| e.to_string())?;
+        let packages: Vec<String> = installed.into_iter().map(|k| k.package).collect();
         update_menu(
             &self.backend.runner,
             &self.backend.root,
-            &installed,
+            &packages,
             progress,
         )
     }

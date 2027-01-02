@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use kua_core::{boot_loader, limine_files, BootLoader, Kernel, BOOT_PLACES};
+use kua_core::{boot_loader, limine_files, BootLoader, BOOT_PLACES};
 
 use crate::language::{in_language, system_language, ENV};
 use crate::CommandRunner;
@@ -73,7 +73,7 @@ pub fn can_update_menu(root: &Path) -> bool {
 pub(crate) fn update_menu(
     runner: &dyn CommandRunner,
     root: &Path,
-    installed: &[Kernel],
+    installed: &[String],
     progress: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
     if !can_update_menu(root) {
@@ -98,7 +98,7 @@ fn make_menu(
     language: &str,
     menu: &Path,
     new: &Path,
-    installed: &[Kernel],
+    installed: &[String],
     progress: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
     let new_path = new.to_string_lossy();
@@ -112,11 +112,10 @@ fn make_menu(
     let text =
         fs::read_to_string(new).map_err(|error| format!("could not read the new menu: {error}"))?;
     let images = images_in(&text);
-    let missing = |kernel: &&Kernel| !has_one(&images, &[&kernel.package]);
-    if let Some(kernel) = installed.iter().find(missing) {
+    let missing = |package: &&String| !has_one(&images, &[package]);
+    if let Some(package) = installed.iter().find(missing) {
         return Err(format!(
-            "the new menu lacks {}, so the old one stays",
-            kernel.package
+            "the new menu lacks {package}, so the old one stays"
         ));
     }
     let replace = || {
@@ -179,7 +178,7 @@ fn is_image_of(image: &str, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use kua_core::{BackendError, KernelVersion, LOADER_INFO};
+    use kua_core::{BackendError, LOADER_INFO};
 
     use crate::pacman::tests::FakeRoot;
     use crate::CommandOutput;
@@ -305,10 +304,7 @@ timeout: 5
         );
         let folder = root.0.join("boot/grub");
         let read = |name: &str| fs::read_to_string(folder.join(name)).ok();
-        let installed = ["linux", "linux-lts"].map(|package| Kernel {
-            package: package.to_string(),
-            version: KernelVersion::parse("7.3.11-1").unwrap(),
-        });
+        let installed = ["linux", "linux-lts"].map(String::from);
         let update = |text| update_menu(&Mkconfig(text), &root.0, &installed, &mut |_| {});
 
         // It failed, or lacks a kernel.

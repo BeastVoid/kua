@@ -113,9 +113,8 @@ fn load_kernels(window: &MainWindow, system: &System) {
     let release = system.kernel.clone();
     std::thread::spawn(move || {
         let result = Catalog::load(&*backend, &release);
-        let grub = Grub::default();
-        // Arch can have the same programs, but its menu has other names.
-        let has_grub = family != Family::Pacman && grub.is_used();
+        let grub = Grub::new(SystemRunner::default(), Path::new("/"), family);
+        let has_grub = grub.is_used();
         let has_choice = has_grub && grub.has_choice();
         // Fails only if the window is already closed.
         let _ = window.upgrade_in_event_loop(move |window| match result {
@@ -163,6 +162,7 @@ fn notice(problem: &Problem) -> Notice {
         Problem::OtherDefault => ProblemKind::OtherDefault,
         Problem::NotInBootMenu => ProblemKind::NotInBootMenu,
         Problem::StillInBootMenu => ProblemKind::StillInBootMenu,
+        Problem::BootManaged => ProblemKind::BootManaged,
         Problem::OnceWouldStay => ProblemKind::OnceWouldStay,
     };
     let (place, free, needed) = match problem {

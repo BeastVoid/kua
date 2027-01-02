@@ -199,7 +199,7 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
     let changer = Changer {
         downloads: Packages::new(family, downloads, &system.kernel),
         packages: Packages::new(family, changes, &system.kernel),
-        grub: Grub::new(changes, Path::new("/")),
+        grub: Grub::new(changes, Path::new("/"), family),
     };
 
     // Only one change at a time, whoever asks.
@@ -215,7 +215,10 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
 
     let facts = || {
         let mut facts = gather_facts(&*backend, &runner, Path::new(BOOT), &system.kernel)?;
-        facts.default_release = changer.grub.default_release();
+        let mut packages = facts.installed.iter().map(|kernel| &kernel.package);
+        facts.default_package = packages
+            .find(|package| changer.grub.is_default(package))
+            .cloned();
         Ok(facts)
     };
     let as_root = request.mode == Mode::Execute;
@@ -223,12 +226,6 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
         Action::UpdateMenu => {
             let can = family == Family::Pacman && can_update_menu(Path::new("/"));
             (!can).then_some(Problem::NotInBootMenu)
-        }
-        // Arch can have `update-grub` too, but the menu has other names there.
-        Action::SetDefault | Action::StartOnce | Action::AlwaysNewest
-            if family == Family::Pacman =>
-        {
-            Some(Problem::NotInBootMenu)
         }
         _ => changer.grub.refusal(action, kernel, as_root),
     };

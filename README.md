@@ -8,7 +8,7 @@ A simple app to update or change the Linux kernel, written in Rust.
 
 > **Status: early development.** KUA lists, installs and removes kernels on Debian-based systems
 > (`apt`: Debian, Ubuntu, Linux Mint), on Fedora and Nobara (`dnf` 5) and on Arch and its derivatives
-> (`pacman`). On Debian-based systems it also chooses which kernel starts.
+> (`pacman`). If the system starts with GRUB, it also chooses which kernel starts.
 > Keep a kernel that you know works, so you can start it from the boot menu if a new one fails.
 
 ## Supported systems
@@ -32,7 +32,7 @@ Virtual machines work.
 > distro add them to the boot menu. With systemd-boot, Limine, rEFInd or another boot loader, check
 > that a new kernel is in the menu before you remove an old one. KUA only checks it with `pacman`,
 > for GRUB, Limine and systemd-boot, and tells you after a change if the menu is not right.
-> Choosing the [default kernel](#default-kernel) only works with GRUB on Debian-based systems.
+> Choosing the [default kernel](#default-kernel) only works with GRUB.
 > KUA shows which boot loader started the system, or "Unknown" if it is not sure.
 
 ## Download
@@ -94,7 +94,8 @@ To check a download, get its `.sha256` file too and run `sha256sum -c` with the 
 
 ## Default kernel
 
-GRUB normally starts the newest kernel. The `...` button of an installed kernel changes that:
+GRUB normally starts the newest kernel. On Arch it can also be another one, as it sorts them by name.
+The `...` button of an installed kernel changes that:
 
 - **Set as default**: this kernel starts from now on, and has the "Default" badge. Kernels that are
   installed later do not start by themselves, also when a system update brings them.
@@ -105,16 +106,24 @@ KUA does not remove the default kernel. Choose another one first. If something e
 GRUB starts the newest one, and the badge goes away. The badge only shows what was chosen with KUA,
 and not a `GRUB_DEFAULT` that you set yourself, which counts again after "Always the newest".
 
-The choice is in `/etc/default/grub.d/zz-kua.cfg`, and stays if you remove KUA. To undo it by hand:
+The choice stays if you remove KUA. To undo it by hand:
 
-```sh
-sudo rm /etc/default/grub.d/zz-kua.cfg
-sudo update-grub
-```
+- Debian-based: `sudo rm /etc/default/grub.d/zz-kua.cfg`, and then `sudo update-grub`.
+- Arch-based: delete the same file, and then run `sudo grub-mkconfig -o /boot/grub/grub.cfg`.
+- Fedora and Nobara: `sudo rm /etc/kernel/install.d/96-kua-default.install`. The next kernel that is
+  installed starts by default again. That file is a small script, which puts your choice back after each
+  kernel that is installed.
 
-To undo "Start once" by hand: `sudo grub-editenv /boot/grub/grubenv unset next_entry`.
+To undo "Start once" by hand: `sudo grub-editenv /boot/grub/grubenv unset next_entry`, or
+`sudo grub2-editenv - unset next_entry` on Fedora and Nobara.
 
-This needs a Debian-based system that starts with GRUB, and the button is hidden on others.
+On Arch, each choice makes the boot menu again, as the "Update the boot menu" button does.
+
+On Nobara, its updater chooses the new kernel after each kernel update, so choose yours again then. KUA
+changes nothing while an update waits for its first restart, or while Nobara starts its kernel for Easy
+Anti-Cheat by itself.
+
+This needs a system that starts with GRUB, and the button is hidden on others.
 "Start once" is refused if GRUB cannot write to the disk of `/boot`, as with LVM, RAID, encryption,
 Btrfs or ZFS, because the kernel would then start every time.
 
@@ -197,7 +206,7 @@ first, and refused if they would remove anything else. `dnf` keeps only three ke
 and removes the oldest one when it installs another. KUA turns that off for its own installations,
 but the next `dnf upgrade` with a new kernel applies the limit again: to keep more, change
 `installonly_limit` in `/etc/dnf/dnf.conf`. Fedora starts the kernel that was installed last, also
-if it is an older one. `dnf` does not report a failed initramfs, so KUA checks that the files of
+if it is an older one, unless you choose a [default kernel](#default-kernel). `dnf` does not report a failed initramfs, so KUA checks that the files of
 the new kernel are in `/boot`. A change also discards an update that waits for the next restart.
 
 On Nobara, KUA does not list or change the `kernel-eac` kernels, made for games with Easy

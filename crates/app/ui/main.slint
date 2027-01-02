@@ -51,6 +51,7 @@ export enum ProblemKind {
     other-default,
     not-in-boot-menu,
     still-in-boot-menu,
+    boot-managed,
     once-would-stay,
 }
 
@@ -379,6 +380,9 @@ component NoticeList inherits VerticalLayout {
         }
         if (notice.kind == ProblemKind.still-in-boot-menu) {
             return @tr("The boot menu still has a kernel that was removed.");
+        }
+        if (notice.kind == ProblemKind.boot-managed) {
+            return @tr("The system is choosing the kernel now, for an update that is not finished or for Easy Anti-Cheat. Restart if there was an update, and try again.");
         }
         if (notice.kind == ProblemKind.once-would-stay) {
             return @tr("GRUB cannot write to the disk of /boot, so this kernel would start every time and not once.");
@@ -832,6 +836,13 @@ export component MainWindow inherits Window {
 
         if root.step == Step.confirm && root.explanation != "": Text {
             text: root.explanation;
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+
+        // Changing the default makes the menu again there.
+        if root.step == Step.confirm && root.can-update-menu && (root.change == Change.set-default || root.change == Change.always-newest): Text {
+            text: @tr("The boot menu is made again. Changes made by hand in /boot/grub/grub.cfg are lost, and a copy of the old file is kept as grub.cfg.kua-old.");
             wrap: word-wrap;
             color: Palette.foreground;
         }

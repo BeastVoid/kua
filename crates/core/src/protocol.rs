@@ -208,6 +208,7 @@ fn code(problem: &Problem) -> String {
         Problem::OtherDefault => "other-default".to_string(),
         Problem::NotInBootMenu => "not-in-boot-menu".to_string(),
         Problem::StillInBootMenu => "still-in-boot-menu".to_string(),
+        Problem::BootManaged => "boot-managed".to_string(),
         Problem::OnceWouldStay => "once-would-stay".to_string(),
     }
 }
@@ -244,6 +245,7 @@ fn from_code(text: &str) -> Option<Problem> {
         "other-default" => Problem::OtherDefault,
         "not-in-boot-menu" => Problem::NotInBootMenu,
         "still-in-boot-menu" => Problem::StillInBootMenu,
+        "boot-managed" => Problem::BootManaged,
         "once-would-stay" => Problem::OnceWouldStay,
         _ => return None,
     };

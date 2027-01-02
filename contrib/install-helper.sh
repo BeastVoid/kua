@@ -11,7 +11,8 @@ set -eu
 HELPER_DIR=/usr/libexec/kua
 POLICY_DIR=/usr/share/polkit-1/actions
 POLICY=$POLICY_DIR/org.kua.helper.policy
-SETTING=/etc/default/grub.d/zz-kua.cfg
+# The default kernel: on Debian and Arch, and on Fedora.
+SETTINGS="/etc/default/grub.d/zz-kua.cfg /etc/kernel/install.d/96-kua-default.install"
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "Run this script as root, for example with sudo." >&2
@@ -22,10 +23,12 @@ if [ "${1:-}" = "--uninstall" ]; then
     rm -f "$HELPER_DIR/kua-helper" "$POLICY"
     rmdir "$HELPER_DIR" 2>/dev/null || true
     echo "kua-helper removed. The log /var/log/kua is kept."
-    if [ -e "$SETTING" ]; then
-        echo "The default kernel chosen with KUA is kept too. To undo it, delete"
-        echo "$SETTING and run update-grub."
-    fi
+    for setting in $SETTINGS; do
+        if [ -e "$setting" ]; then
+            echo "The default kernel chosen with KUA is kept too, in $setting."
+            echo "The README tells how to undo it."
+        fi
+    done
     exit 0
 fi
 

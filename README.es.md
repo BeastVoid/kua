@@ -8,7 +8,7 @@ Una aplicación sencilla para actualizar o cambiar el kernel de Linux, escrita e
 
 > **Estado: en desarrollo inicial.** KUA muestra, instala y elimina kernels en sistemas basados en
 > Debian (`apt`: Debian, Ubuntu, Linux Mint), en Fedora y Nobara (`dnf` 5) y en Arch y sus distribuciones derivadas
-> (`pacman`). En los sistemas basados en Debian también elige qué kernel arranca.
+> (`pacman`). Si el sistema arranca con GRUB, también elige qué kernel se inicia.
 > Conserva un kernel que sepas que funciona, para poder iniciarlo desde el menú de arranque si uno
 > nuevo falla.
 
@@ -33,8 +33,7 @@ Las máquinas virtuales funcionan.
 > scripts de tu distribución los que los añaden al menú de arranque. Con systemd-boot, Limine, rEFInd u
 > otro gestor de arranque, comprueba que el kernel nuevo esté en el menú antes de eliminar uno anterior.
 > KUA solo lo comprueba con `pacman`, para GRUB, Limine y systemd-boot, y te avisa después de un cambio
-> si el menú no está bien. Elegir el [kernel por defecto](#kernel-por-defecto) solo funciona con GRUB en
-> sistemas basados en Debian.
+> si el menú no está bien. Elegir el [kernel por defecto](#kernel-por-defecto) solo funciona con GRUB.
 > KUA muestra qué gestor de arranque inició el sistema, o "Desconocido" si no está seguro.
 
 ## Descarga
@@ -99,7 +98,9 @@ de ese archivo.
 
 ## Kernel por defecto
 
-GRUB normalmente inicia el kernel más nuevo. El botón `...` de un kernel instalado permite cambiarlo:
+GRUB normalmente inicia el kernel más nuevo. En Arch también puede ser otro, porque los ordena por
+nombre. El botón `...` de un kernel
+instalado permite cambiarlo:
 
 - **Usar por defecto**: este kernel arranca a partir de ahora, y tiene la etiqueta "Por defecto". Los
   kernels que se instalen después no arrancan por sí solos, tampoco los que traiga una actualización
@@ -111,17 +112,25 @@ KUA no elimina el kernel por defecto. Elige otro antes. Si otro programa lo elim
 nuevo, y la etiqueta desaparece. La etiqueta solo muestra lo que se eligió con KUA, y no un `GRUB_DEFAULT`
 que hayas puesto tú, que vuelve a valer después de "Siempre el más nuevo".
 
-La elección está en `/etc/default/grub.d/zz-kua.cfg`, y se conserva si eliminas KUA. Para deshacerla a
-mano:
+La elección se conserva si eliminas KUA. Para deshacerla a mano:
 
-```sh
-sudo rm /etc/default/grub.d/zz-kua.cfg
-sudo update-grub
-```
+- Sistemas basados en Debian: `sudo rm /etc/default/grub.d/zz-kua.cfg`, y después `sudo update-grub`.
+- Sistemas basados en Arch: borra el mismo archivo, y después ejecuta
+  `sudo grub-mkconfig -o /boot/grub/grub.cfg`.
+- Fedora y Nobara: `sudo rm /etc/kernel/install.d/96-kua-default.install`. El próximo kernel que se instale
+  vuelve a arrancar por defecto. Ese archivo es un pequeño script, que restablece tu elección después de
+  cada kernel que se instala.
 
-Para deshacer "Iniciar una vez" a mano: `sudo grub-editenv /boot/grub/grubenv unset next_entry`.
+Para deshacer "Iniciar una vez" a mano: `sudo grub-editenv /boot/grub/grubenv unset next_entry`, o
+`sudo grub2-editenv - unset next_entry` en Fedora y Nobara.
 
-Esto necesita un sistema basado en Debian que arranque con GRUB, y en los demás el botón no aparece.
+En Arch, cada elección vuelve a crear el menú de arranque, como el botón "Actualizar el menú de arranque".
+
+En Nobara, su actualizador elige el kernel nuevo después de cada actualización del kernel, así que vuelve a
+elegir el tuyo entonces. KUA no cambia nada mientras una actualización espera su primer reinicio, ni mientras
+Nobara inicia por su cuenta su kernel para Easy Anti-Cheat.
+
+Esto necesita un sistema que arranque con GRUB, y en los demás el botón no aparece.
 "Iniciar una vez" se rechaza si GRUB no puede escribir en el disco de `/boot`, como con LVM, RAID,
 cifrado, Btrfs o ZFS, porque entonces el kernel arrancaría siempre.
 
@@ -214,7 +223,8 @@ se rechazan si fueran a eliminar algo más.
 desactiva eso en sus propias instalaciones, pero el próximo `dnf upgrade` con un kernel nuevo vuelve a
 aplicar el límite: para conservar más, cambia `installonly_limit` en `/etc/dnf/dnf.conf`.
 
-Fedora inicia el último kernel que se instaló, aunque sea más antiguo. `dnf` no avisa si falla la creación
+Fedora inicia el último kernel que se instaló, aunque sea más antiguo, salvo que elijas un
+[kernel por defecto](#kernel-por-defecto). `dnf` no avisa si falla la creación
 del initramfs, así que KUA comprueba que los archivos del kernel nuevo estén en `/boot`. Un cambio también
 descarta una actualización que esté esperando al próximo reinicio.
 

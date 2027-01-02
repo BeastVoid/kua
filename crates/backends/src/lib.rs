@@ -12,6 +12,7 @@ mod dnf_plan;
 mod download;
 mod facts;
 mod grub;
+mod grub_saved;
 mod helper_client;
 mod language;
 mod pacman;
