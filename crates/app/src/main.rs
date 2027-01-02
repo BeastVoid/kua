@@ -165,6 +165,7 @@ fn notice(problem: &Problem) -> Notice {
         Problem::BootManaged => ProblemKind::BootManaged,
         Problem::OnceWouldStay => ProblemKind::OnceWouldStay,
         Problem::OnlyOnce => ProblemKind::OnlyOnce,
+        Problem::OnceNeedsUefi => ProblemKind::OnceNeedsUefi,
     };
     let (place, free, needed) = match problem {
         Problem::LowSpace {

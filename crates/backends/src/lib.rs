@@ -16,6 +16,7 @@ mod grub;
 mod grub_saved;
 mod helper_client;
 mod language;
+mod limine;
 mod pacman;
 mod pacman_change;
 mod systemd_boot;

@@ -8,7 +8,8 @@ A simple app to update or change the Linux kernel, written in Rust.
 
 > **Status: early development.** KUA lists, installs and removes kernels on Debian-based systems
 > (`apt`: Debian, Ubuntu, Linux Mint), on Fedora and Nobara (`dnf` 5) and on Arch and its derivatives
-> (`pacman`). If the system starts with GRUB or systemd-boot, it also chooses which kernel starts.
+> (`pacman`). If the system starts with GRUB, systemd-boot or Limine, it also chooses which kernel
+> starts.
 > Keep a kernel that you know works, so you can start it from the boot menu if a new one fails.
 
 ## Supported systems
@@ -32,7 +33,7 @@ Virtual machines work.
 > distro add them to the boot menu. With systemd-boot, Limine, rEFInd or another boot loader, check
 > that a new kernel is in the menu before you remove an old one. KUA checks it with systemd-boot, and
 > with `pacman` also for GRUB and Limine, and tells you after a change if the menu is not right.
-> Choosing the [default kernel](#default-kernel) only works with GRUB and systemd-boot.
+> Choosing the [default kernel](#default-kernel) only works with GRUB, systemd-boot and Limine.
 > KUA shows which boot loader started the system, or "Unknown" if it is not sure.
 
 ## Download
@@ -123,7 +124,7 @@ On Nobara, its updater chooses the new kernel after each kernel update, so choos
 changes nothing while an update waits for its first restart, or while Nobara starts its kernel for Easy
 Anti-Cheat by itself.
 
-This needs a system that starts with GRUB or systemd-boot, and the button is hidden on others.
+This needs a system that starts with GRUB, systemd-boot or Limine, and the button is hidden on others.
 "Start once" is refused if GRUB cannot write to the disk of `/boot`, as with LVM, RAID, encryption,
 Btrfs or ZFS, because the kernel would then start every time.
 
@@ -139,6 +140,18 @@ settings of systemd-boot count again. To undo the choices by hand: `sudo bootctl
 - Pop!_OS keeps only the two newest kernels in its boot menu. KUA can start either of them once, but not by
   default, as the entries change with each installation. An older kernel can be installed, but it
   cannot start while two newer ones are installed. KUA updates that menu after it removes a kernel.
+
+### With Limine
+
+KUA changes the `default_entry` line of `limine.conf` to the path of the entry, such as
+`CachyOS/linux-cachyos-lts`, which stays right when other kernels come and go. A comment above it keeps
+the line that was there before, and "Always the newest" puts that one back. To undo it by hand, delete
+both lines and write the old one again. If the entry of the chosen kernel is gone, Limine shows its
+menu and waits for you to choose.
+
+If your system enrolls the hash of `limine.conf` in Limine, as CachyOS can, KUA runs
+`limine-enroll-config` after each change. "Start once" needs a computer that starts with UEFI, and
+is refused with BIOS.
 
 ## Languages
 

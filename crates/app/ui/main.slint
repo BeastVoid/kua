@@ -54,6 +54,7 @@ export enum ProblemKind {
     boot-managed,
     once-would-stay,
     only-once,
+    once-needs-uefi,
 }
 
 export struct Notice {
@@ -387,6 +388,9 @@ component NoticeList inherits VerticalLayout {
         }
         if (notice.kind == ProblemKind.once-would-stay) {
             return @tr("GRUB cannot write to the disk of /boot, so this kernel would start every time and not once.");
+        }
+        if (notice.kind == ProblemKind.once-needs-uefi) {
+            return @tr("Limine can only start a kernel once on computers that start with UEFI, and this one starts with BIOS.");
         }
         if (notice.kind == ProblemKind.only-once) {
             return @tr("Pop!_OS keeps only the two newest kernels in its boot menu, and each installation changes them. So it can start this one once, but not by default.");

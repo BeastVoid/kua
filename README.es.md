@@ -8,7 +8,8 @@ Una aplicación sencilla para actualizar o cambiar el kernel de Linux, escrita e
 
 > **Estado: en desarrollo inicial.** KUA muestra, instala y elimina kernels en sistemas basados en
 > Debian (`apt`: Debian, Ubuntu, Linux Mint), en Fedora y Nobara (`dnf` 5) y en Arch y sus distribuciones derivadas
-> (`pacman`). Si el sistema arranca con GRUB o systemd-boot, también elige qué kernel se inicia.
+> (`pacman`). Si el sistema arranca con GRUB, systemd-boot o Limine, también elige qué kernel
+> se inicia.
 > Conserva un kernel que sepas que funciona, para poder iniciarlo desde el menú de arranque si uno
 > nuevo falla.
 
@@ -33,8 +34,8 @@ Las máquinas virtuales funcionan.
 > scripts de tu distribución los que los añaden al menú de arranque. Con systemd-boot, Limine, rEFInd u
 > otro gestor de arranque, comprueba que el kernel nuevo esté en el menú antes de eliminar uno anterior.
 > KUA lo comprueba con systemd-boot, y con `pacman` también para GRUB y Limine, y te avisa después de un
-> cambio si el menú no está bien. Elegir el [kernel por defecto](#kernel-por-defecto) solo funciona con GRUB
-> y systemd-boot.
+> cambio si el menú no está bien. Elegir el [kernel por defecto](#kernel-por-defecto) solo funciona con GRUB,
+> systemd-boot y Limine.
 > KUA muestra qué gestor de arranque inició el sistema, o "Desconocido" si no está seguro.
 
 ## Descarga
@@ -131,7 +132,7 @@ En Nobara, su actualizador elige el kernel nuevo después de cada actualización
 elegir el tuyo entonces. KUA no cambia nada mientras una actualización espera su primer reinicio, ni mientras
 Nobara inicia por su cuenta su kernel para Easy Anti-Cheat.
 
-Esto necesita un sistema que arranque con GRUB o systemd-boot, y en los demás el botón no aparece.
+Esto necesita un sistema que arranque con GRUB, systemd-boot o Limine, y en los demás el botón no aparece.
 "Iniciar una vez" se rechaza si GRUB no puede escribir en el disco de `/boot`, como con LVM, RAID,
 cifrado, Btrfs o ZFS, porque entonces el kernel arrancaría siempre.
 
@@ -148,6 +149,18 @@ existe, vuelve a valer la configuración de systemd-boot. Para deshacer las elec
   los dos una vez, pero no por defecto, porque las entradas cambian con cada instalación. Se puede instalar
   un kernel más antiguo, pero no puede arrancar mientras haya dos más nuevos instalados. KUA actualiza ese
   menú después de eliminar un kernel.
+
+### Con Limine
+
+KUA cambia la línea `default_entry` de `limine.conf` por la ruta de la entrada, como
+`CachyOS/linux-cachyos-lts`, que sigue siendo correcta cuando se añaden o quitan otros kernels. Un
+comentario encima guarda la línea que había antes, y "Siempre el más nuevo" la restablece. Para deshacerlo a
+mano, borra las dos líneas y vuelve a escribir la anterior. Si la entrada del kernel elegido ya no existe,
+Limine muestra su menú y espera a que elijas.
+
+Si tu sistema registra el hash de `limine.conf` en Limine, como puede hacer CachyOS, KUA ejecuta
+`limine-enroll-config` después de cada cambio. "Iniciar una vez" necesita un equipo que arranque con UEFI,
+y se rechaza con BIOS.
 
 ## Idiomas
 
