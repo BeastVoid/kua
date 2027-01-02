@@ -206,8 +206,8 @@ msgstr "Otros paquetes necesitan este kernel: {}. Suelen necesitar el más nuevo
 msgid "The package manager cannot install this kernel and the packages it needs. Updating the system first can help."
 msgstr "El gestor de paquetes no puede instalar este kernel y los paquetes que necesita. Actualizar antes el sistema puede ayudar."
 
-msgid "The kernel is installed, but it is not in the boot menu, so it cannot start yet. Update the menu of your boot loader first."
-msgstr "El kernel está instalado, pero no está en el menú de arranque, así que todavía no puede arrancar. Actualiza antes el menú de tu gestor de arranque."
+msgid "The kernel is installed, but it is not in the boot menu, so it cannot start yet. Some systems only keep the newest kernels there. On others, update the menu of your boot loader first."
+msgstr "El kernel está instalado, pero no está en el menú de arranque, así que todavía no puede arrancar. Algunos sistemas solo mantienen ahí los kernels más nuevos. En los demás, actualiza antes el menú de tu gestor de arranque."
 
 msgid "The kernel was removed, but it is still in the boot menu, and the computer may try to start it. Update the menu before you restart."
 msgstr "Se eliminó el kernel, pero sigue en el menú de arranque, y el equipo puede intentar arrancarlo. Actualiza el menú antes de reiniciar."
@@ -311,11 +311,14 @@ msgstr "Este es el kernel por defecto. Elige otro antes."
 msgid "Another kernel is set as the default, so this one will not start by itself."
 msgstr "Hay otro kernel por defecto, así que este no arrancará por sí solo."
 
-msgid "This kernel was not found in the boot menu of GRUB."
-msgstr "No se encontró este kernel en el menú de arranque de GRUB."
+msgid "This kernel was not found in the boot menu."
+msgstr "No se encontró este kernel en el menú de arranque."
 
 msgid "GRUB cannot write to the disk of /boot, so this kernel would start every time and not once."
 msgstr "GRUB no puede escribir en el disco de /boot, así que este kernel arrancaría siempre y no una sola vez."
+
+msgid "Pop!_OS keeps only the two newest kernels in its boot menu, and each installation changes them. So it can start this one once, but not by default."
+msgstr "Pop!_OS solo mantiene los dos kernels más nuevos en su menú de arranque, y cambian con cada instalación. Por eso puede iniciar este una vez, pero no por defecto."
 
 msgid "Start this kernel by default?"
 msgstr "¿Usar este kernel por defecto?"

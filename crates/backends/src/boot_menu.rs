@@ -2,11 +2,12 @@
 //! does not update it by itself.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use kua_core::{boot_loader, limine_files, BootLoader, BOOT_PLACES};
+use kua_core::{boot_loader, limine_files, BootLoader};
 
 use crate::language::{in_language, system_language, ENV};
+use crate::systemd_boot::entries;
 use crate::CommandRunner;
 
 const GRUB_MENU: &str = "boot/grub/grub.cfg";
@@ -36,12 +37,8 @@ pub(crate) fn is_in_menu(root: &Path, names: &[&str]) -> Option<bool> {
             .collect(),
         BootLoader::Limine => limine_files(root),
         BootLoader::SystemdBoot => {
-            // It also shows the images here that have no file with settings.
-            images = files_in(root, "EFI/Linux", "efi")
-                .iter()
-                .map(|file| file.to_string_lossy().into_owned())
-                .collect();
-            files_in(root, "loader/entries", "conf")
+            images = entries(root).into_iter().map(|entry| entry.image).collect();
+            Vec::new()
         }
         BootLoader::Refind => return None,
     };
@@ -137,17 +134,8 @@ fn make_menu(
     replace().map_err(|error: std::io::Error| format!("could not replace the menu: {error}"))
 }
 
-fn files_in(root: &Path, folder: &str, ending: &str) -> Vec<PathBuf> {
-    BOOT_PLACES
-        .iter()
-        .filter_map(|place| fs::read_dir(root.join(place).join(folder)).ok())
-        .flat_map(|entries| entries.flatten().map(|entry| entry.path()))
-        .filter(|file| file.extension().is_some_and(|end| end == ending))
-        .collect()
-}
-
 /// The images of kernels in the settings of a boot loader.
-fn images_in(text: &str) -> Vec<String> {
+pub(crate) fn images_in(text: &str) -> Vec<String> {
     text.lines()
         .filter_map(|line| {
             let mut words = line.split_whitespace();
@@ -161,7 +149,7 @@ fn images_in(text: &str) -> Vec<String> {
 /// Whether the path of an image has the name as one of its parts, or at the end of one:
 /// `/vmlinuz-linux-zen`, `/<id>/linux-zen/vmlinuz#<hash>`, `/EFI/Linux/arch-linux-zen.efi`
 /// or `/<id>/<release>/linux`.
-fn is_image_of(image: &str, name: &str) -> bool {
+pub(crate) fn is_image_of(image: &str, name: &str) -> bool {
     let image = image.split('#').next().unwrap_or_default();
     let parts: Vec<&str> = image.split(['/', '\\']).collect();
     let last = parts.len() - 1;

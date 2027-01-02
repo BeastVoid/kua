@@ -53,6 +53,7 @@ export enum ProblemKind {
     still-in-boot-menu,
     boot-managed,
     once-would-stay,
+    only-once,
 }
 
 export struct Notice {
@@ -376,7 +377,7 @@ component NoticeList inherits VerticalLayout {
             return @tr("Another kernel is set as the default, so this one will not start by itself.");
         }
         if (notice.kind == ProblemKind.not-in-boot-menu) {
-            return @tr("This kernel was not found in the boot menu of GRUB.");
+            return @tr("This kernel was not found in the boot menu.");
         }
         if (notice.kind == ProblemKind.still-in-boot-menu) {
             return @tr("The boot menu still has a kernel that was removed.");
@@ -386,6 +387,9 @@ component NoticeList inherits VerticalLayout {
         }
         if (notice.kind == ProblemKind.once-would-stay) {
             return @tr("GRUB cannot write to the disk of /boot, so this kernel would start every time and not once.");
+        }
+        if (notice.kind == ProblemKind.only-once) {
+            return @tr("Pop!_OS keeps only the two newest kernels in its boot menu, and each installation changes them. So it can start this one once, but not by default.");
         }
         return @tr("The free space could not be checked.");
     }
@@ -516,8 +520,8 @@ export component MainWindow inherits Window {
     // The lists are only shown when ready.
     in property <ListState> list-state;
     in property <[KernelRow]> installed;
-    // GRUB starts the system, the user chose what to start, and that is a default.
-    in property <bool> has-grub;
+    // KUA can choose what starts, the user chose what to start, and that is a default.
+    in property <bool> has-boot-menu;
     in property <bool> has-choice;
     in property <bool> has-default;
     in property <[KernelRow]> available;
@@ -584,7 +588,7 @@ export component MainWindow inherits Window {
         : root.change == Change.update-menu ? @tr("Boot menu updated")
         : @tr("Startup changed");
     private property <string> done-text:
-        root.change == Change.install && root.not-in-menu ? @tr("The kernel is installed, but it is not in the boot menu, so it cannot start yet. Update the menu of your boot loader first.")
+        root.change == Change.install && root.not-in-menu ? @tr("The kernel is installed, but it is not in the boot menu, so it cannot start yet. Some systems only keep the newest kernels there. On others, update the menu of your boot loader first.")
         : root.change == Change.install && root.has-default ? @tr("Another kernel is the default one. To use the new one, set it as default or start it once from the installed kernels.")
         : root.change == Change.install ? @tr("Restart the computer to use it. If another kernel starts, choose this one in the boot menu.")
         : root.change == Change.remove && root.still-in-menu ? @tr("The kernel was removed, but it is still in the boot menu, and the computer may try to start it. Update the menu before you restart.")
@@ -724,7 +728,7 @@ export component MainWindow inherits Window {
                 active: root.active;
                 action-text: @tr("Remove");
                 action-tip: @tr("Removes this kernel and its own packages. You can check it before.");
-                has-boot-menu: root.has-grub;
+                has-boot-menu: root.has-boot-menu;
                 has-choice: root.has-choice;
                 chosen(row) => {
                     root.request-change(Change.remove, row.package, row.version);

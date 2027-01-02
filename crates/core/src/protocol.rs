@@ -36,7 +36,7 @@ pub const CANCEL: &str = "cancel";
 pub enum Action {
     Install,
     Remove,
-    /// The kernel starts by default from now on, with GRUB.
+    /// The kernel starts by default from now on.
     SetDefault,
     /// The kernel starts on the next restart only.
     StartOnce,
@@ -210,6 +210,7 @@ fn code(problem: &Problem) -> String {
         Problem::StillInBootMenu => "still-in-boot-menu".to_string(),
         Problem::BootManaged => "boot-managed".to_string(),
         Problem::OnceWouldStay => "once-would-stay".to_string(),
+        Problem::OnlyOnce => "only-once".to_string(),
     }
 }
 
@@ -247,6 +248,7 @@ fn from_code(text: &str) -> Option<Problem> {
         "still-in-boot-menu" => Problem::StillInBootMenu,
         "boot-managed" => Problem::BootManaged,
         "once-would-stay" => Problem::OnceWouldStay,
+        "only-once" => Problem::OnlyOnce,
         _ => return None,
     };
     // Nothing may follow the code.
@@ -274,6 +276,7 @@ mod tests {
             Message::Block(Problem::NotInBootMenu),
             Message::Warn(Problem::StillInBootMenu),
             Message::Block(Problem::OnceWouldStay),
+            Message::Block(Problem::OnlyOnce),
             Message::Warn(Problem::OtherDefault),
             Message::Warn(Problem::NoFallback),
             Message::Warn(Problem::Upgrades("linux-base,linux-perf".to_string())),

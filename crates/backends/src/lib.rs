@@ -3,6 +3,7 @@
 mod apt;
 mod apt_change;
 mod apt_plan;
+mod boot;
 mod boot_menu;
 mod command;
 mod disk;
@@ -17,16 +18,17 @@ mod helper_client;
 mod language;
 mod pacman;
 mod pacman_change;
+mod systemd_boot;
 
 pub use apt::AptBackend;
 pub use apt_change::{AptChanger, DOWNLOADS};
+pub use boot::Boot;
 pub use boot_menu::can_update_menu;
 pub use command::{CommandOutput, CommandRunner, SystemRunner};
 pub use dnf::DnfBackend;
 pub use dnf_change::DnfChanger;
 pub use download::DownloadError;
 pub use facts::{gather_facts, is_root};
-pub use grub::Grub;
 pub use helper_client::{Canceller, HelperClient, Outcome};
 pub use pacman::PacmanBackend;
 pub use pacman_change::PacmanChanger;
