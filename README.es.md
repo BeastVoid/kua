@@ -8,7 +8,7 @@ Una aplicación sencilla para actualizar o cambiar el kernel de Linux, escrita e
 
 > **Estado: en desarrollo inicial.** KUA muestra, instala y elimina kernels en sistemas basados en
 > Debian (`apt`: Debian, Ubuntu, Linux Mint), en Fedora y Nobara (`dnf` 5) y en Arch y sus distribuciones derivadas
-> (`pacman`). Si el sistema arranca con GRUB, también elige qué kernel se inicia.
+> (`pacman`). Si el sistema arranca con GRUB o systemd-boot, también elige qué kernel se inicia.
 > Conserva un kernel que sepas que funciona, para poder iniciarlo desde el menú de arranque si uno
 > nuevo falla.
 
@@ -29,11 +29,12 @@ Arquitecturas: x86_64, y x86 si la distribución todavía ofrece un kernel.
 No son compatibles: otros gestores de paquetes, las distribuciones inmutables, los contenedores y WSL.
 Las máquinas virtuales funcionan.
 
-> **Aviso: gestores de arranque distintos de GRUB.** KUA instala y elimina kernels, pero son los
+> **Aviso: gestores de arranque.** KUA instala y elimina kernels, pero son los
 > scripts de tu distribución los que los añaden al menú de arranque. Con systemd-boot, Limine, rEFInd u
 > otro gestor de arranque, comprueba que el kernel nuevo esté en el menú antes de eliminar uno anterior.
-> KUA solo lo comprueba con `pacman`, para GRUB, Limine y systemd-boot, y te avisa después de un cambio
-> si el menú no está bien. Elegir el [kernel por defecto](#kernel-por-defecto) solo funciona con GRUB.
+> KUA lo comprueba con systemd-boot, y con `pacman` también para GRUB y Limine, y te avisa después de un
+> cambio si el menú no está bien. Elegir el [kernel por defecto](#kernel-por-defecto) solo funciona con GRUB
+> y systemd-boot.
 > KUA muestra qué gestor de arranque inició el sistema, o "Desconocido" si no está seguro.
 
 ## Descarga
@@ -130,9 +131,23 @@ En Nobara, su actualizador elige el kernel nuevo después de cada actualización
 elegir el tuyo entonces. KUA no cambia nada mientras una actualización espera su primer reinicio, ni mientras
 Nobara inicia por su cuenta su kernel para Easy Anti-Cheat.
 
-Esto necesita un sistema que arranque con GRUB, y en los demás el botón no aparece.
+Esto necesita un sistema que arranque con GRUB o systemd-boot, y en los demás el botón no aparece.
 "Iniciar una vez" se rechaza si GRUB no puede escribir en el disco de `/boot`, como con LVM, RAID,
 cifrado, Btrfs o ZFS, porque entonces el kernel arrancaría siempre.
+
+### Con systemd-boot
+
+KUA guarda la elección con `bootctl`, en la memoria de UEFI, y no escribe archivos. La etiqueta también
+muestra un kernel que hayas elegido tú con `bootctl set-default`. Si la entrada del kernel elegido ya no
+existe, vuelve a valer la configuración de systemd-boot. Para deshacer las elecciones a mano:
+`sudo bootctl set-default ""` y `sudo bootctl set-oneshot ""`.
+
+- En los sistemas basados en Arch cuyas entradas del menú llevan la versión en el nombre, como EndeavourOS,
+  una actualización del kernel elegido crea una entrada nueva. Vuelve a elegirlo por defecto entonces.
+- Pop!_OS solo mantiene los dos kernels más nuevos en su menú de arranque. KUA puede iniciar cualquiera de
+  los dos una vez, pero no por defecto, porque las entradas cambian con cada instalación. Se puede instalar
+  un kernel más antiguo, pero no puede arrancar mientras haya dos más nuevos instalados. KUA actualiza ese
+  menú después de eliminar un kernel.
 
 ## Idiomas
 

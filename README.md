@@ -8,7 +8,7 @@ A simple app to update or change the Linux kernel, written in Rust.
 
 > **Status: early development.** KUA lists, installs and removes kernels on Debian-based systems
 > (`apt`: Debian, Ubuntu, Linux Mint), on Fedora and Nobara (`dnf` 5) and on Arch and its derivatives
-> (`pacman`). If the system starts with GRUB, it also chooses which kernel starts.
+> (`pacman`). If the system starts with GRUB or systemd-boot, it also chooses which kernel starts.
 > Keep a kernel that you know works, so you can start it from the boot menu if a new one fails.
 
 ## Supported systems
@@ -28,11 +28,11 @@ Architectures: x86_64, and x86 where the distro still ships a kernel.
 Not supported: other package managers, immutable distros, containers and WSL.
 Virtual machines work.
 
-> **Warning: boot loaders other than GRUB.** KUA installs and removes kernels, but the scripts of your
+> **Warning: boot loaders.** KUA installs and removes kernels, but the scripts of your
 > distro add them to the boot menu. With systemd-boot, Limine, rEFInd or another boot loader, check
-> that a new kernel is in the menu before you remove an old one. KUA only checks it with `pacman`,
-> for GRUB, Limine and systemd-boot, and tells you after a change if the menu is not right.
-> Choosing the [default kernel](#default-kernel) only works with GRUB.
+> that a new kernel is in the menu before you remove an old one. KUA checks it with systemd-boot, and
+> with `pacman` also for GRUB and Limine, and tells you after a change if the menu is not right.
+> Choosing the [default kernel](#default-kernel) only works with GRUB and systemd-boot.
 > KUA shows which boot loader started the system, or "Unknown" if it is not sure.
 
 ## Download
@@ -123,9 +123,22 @@ On Nobara, its updater chooses the new kernel after each kernel update, so choos
 changes nothing while an update waits for its first restart, or while Nobara starts its kernel for Easy
 Anti-Cheat by itself.
 
-This needs a system that starts with GRUB, and the button is hidden on others.
+This needs a system that starts with GRUB or systemd-boot, and the button is hidden on others.
 "Start once" is refused if GRUB cannot write to the disk of `/boot`, as with LVM, RAID, encryption,
 Btrfs or ZFS, because the kernel would then start every time.
+
+### With systemd-boot
+
+KUA saves the choice with `bootctl`, in the memory of UEFI, and writes no files. The badge also shows a
+default that you set yourself with `bootctl set-default`. If the entry of the chosen kernel is gone, the
+settings of systemd-boot count again. To undo the choices by hand: `sudo bootctl set-default ""` and
+`sudo bootctl set-oneshot ""`.
+
+- On Arch-based systems whose menu entries have the version in their name, as on EndeavourOS, an update
+  of the chosen kernel makes a new entry. Set it as default again then.
+- Pop!_OS keeps only the two newest kernels in its boot menu. KUA can start either of them once, but not by
+  default, as the entries change with each installation. An older kernel can be installed, but it
+  cannot start while two newer ones are installed. KUA updates that menu after it removes a kernel.
 
 ## Languages
 

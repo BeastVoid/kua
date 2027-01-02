@@ -7,7 +7,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use kua_backends::{
-    backend_for, can_update_menu, is_root, Canceller, Grub, HelperClient, Outcome, SystemRunner,
+    backend_for, can_update_menu, is_root, Boot, Canceller, HelperClient, Outcome, SystemRunner,
 };
 use kua_core::protocol::{Action, Message};
 use kua_core::{Family, Problem, System, Unsupported};
@@ -113,15 +113,15 @@ fn load_kernels(window: &MainWindow, system: &System) {
     let release = system.kernel.clone();
     std::thread::spawn(move || {
         let result = Catalog::load(&*backend, &release);
-        let grub = Grub::new(SystemRunner::default(), Path::new("/"), family);
-        let has_grub = grub.is_used();
-        let has_choice = has_grub && grub.has_choice();
+        let boot = Boot::new(SystemRunner::default(), Path::new("/"), family);
+        let has_boot_menu = boot.is_used();
+        let has_choice = has_boot_menu && boot.has_choice();
         // Fails only if the window is already closed.
         let _ = window.upgrade_in_event_loop(move |window| match result {
             Ok(catalog) => {
                 let packages = catalog.installed.iter().map(|row| row.package.clone());
-                let default = packages.into_iter().find(|name| grub.is_default(name));
-                window.set_has_grub(has_grub);
+                let default = packages.into_iter().find(|name| boot.is_default(name));
+                window.set_has_boot_menu(has_boot_menu);
                 window.set_has_choice(has_choice);
                 window.set_has_default(default.is_some());
                 window.set_installed(model(catalog.installed, default.as_deref()));
@@ -164,6 +164,7 @@ fn notice(problem: &Problem) -> Notice {
         Problem::StillInBootMenu => ProblemKind::StillInBootMenu,
         Problem::BootManaged => ProblemKind::BootManaged,
         Problem::OnceWouldStay => ProblemKind::OnceWouldStay,
+        Problem::OnlyOnce => ProblemKind::OnlyOnce,
     };
     let (place, free, needed) = match problem {
         Problem::LowSpace {

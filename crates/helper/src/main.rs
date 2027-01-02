@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kua_backends::{
-    backend_for, can_update_menu, gather_facts, is_root, AptChanger, DnfChanger, DownloadError,
-    Grub, PacmanChanger, SystemRunner, DOWNLOADS,
+    backend_for, can_update_menu, gather_facts, is_root, AptChanger, Boot, DnfChanger,
+    DownloadError, PacmanChanger, SystemRunner, DOWNLOADS,
 };
 use kua_core::protocol::{exit, Action, Message, CANCEL};
 use kua_core::{Family, Kernel, Problem, Unsupported};
@@ -66,7 +66,7 @@ struct Changer {
     /// The same as `packages`, but with another limit, and the user can stop it.
     downloads: Packages,
     packages: Packages,
-    grub: Grub,
+    boot: Boot,
 }
 
 impl Executor for Changer {
@@ -100,15 +100,15 @@ impl Executor for Changer {
                     Packages::Dnf(dnf) => dnf.remove(kernel, progress),
                     Packages::Pacman(pacman) => pacman.remove(kernel, progress),
                 }?;
-                // The kernel is gone, and GRUB starts another one, so this is no failure.
-                if let Err(error) = self.grub.forget(kernel) {
+                // The kernel is gone, and the boot loader starts another one, so this is no failure.
+                if let Err(error) = self.boot.forget(kernel, progress) {
                     progress(&error);
                 }
                 Ok(())
             }
-            Action::SetDefault => self.grub.set_default(kernel, progress),
-            Action::StartOnce => self.grub.start_once(kernel),
-            Action::AlwaysNewest => self.grub.always_newest(progress),
+            Action::SetDefault => self.boot.set_default(kernel, progress),
+            Action::StartOnce => self.boot.start_once(kernel),
+            Action::AlwaysNewest => self.boot.always_newest(progress),
             Action::UpdateMenu => match &self.packages {
                 Packages::Pacman(pacman) => pacman.update_menu(progress),
                 Packages::Apt(_) | Packages::Dnf(_) => {
@@ -199,7 +199,7 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
     let changer = Changer {
         downloads: Packages::new(family, downloads, &system.kernel),
         packages: Packages::new(family, changes, &system.kernel),
-        grub: Grub::new(changes, Path::new("/"), family),
+        boot: Boot::new(changes, Path::new("/"), family),
     };
 
     // Only one change at a time, whoever asks.
@@ -217,7 +217,7 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
         let mut facts = gather_facts(&*backend, &runner, Path::new(BOOT), &system.kernel)?;
         let mut packages = facts.installed.iter().map(|kernel| &kernel.package);
         facts.default_package = packages
-            .find(|package| changer.grub.is_default(package))
+            .find(|package| changer.boot.is_default(package))
             .cloned();
         Ok(facts)
     };
@@ -227,11 +227,11 @@ fn run(request: &Request, invoker: Option<u32>) -> i32 {
             let can = family == Family::Pacman && can_update_menu(Path::new("/"));
             (!can).then_some(Problem::NotInBootMenu)
         }
-        _ => changer.grub.refusal(action, kernel, as_root),
+        _ => changer.boot.refusal(action, kernel, as_root),
     };
     let boot_warning = |action: Action, kernel: &Kernel| match &changer.packages {
         Packages::Pacman(pacman) => pacman.boot_warning(action, kernel),
-        Packages::Apt(_) | Packages::Dnf(_) => None,
+        Packages::Apt(_) | Packages::Dnf(_) => changer.boot.warning(action, kernel),
     };
     let journal = Journal::new(Path::new(LOG_FILE), invoker);
     let record = |text: &str| journal.record(now(), text);
