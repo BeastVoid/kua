@@ -23,6 +23,8 @@ impl fmt::Display for BootLoader {
     }
 }
 
+/// Where Linux shows the variables of UEFI. Everyone can read the ones used here.
+const VARIABLES: &str = "sys/firmware/efi/efivars";
 /// What a boot loader with this interface tells about itself, with UEFI.
 pub const LOADER_INFO: &str =
     "sys/firmware/efi/efivars/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
@@ -44,19 +46,10 @@ const LIMINE: [&str; 6] = [
 /// it is not sure: the files of one that was replaced can still be there.
 pub fn boot_loader(root: &Path) -> Option<BootLoader> {
     if let Some(name) = loader_info(root) {
-        return [
-            ("grub", BootLoader::Grub),
-            ("systemd-boot", BootLoader::SystemdBoot),
-            ("limine", BootLoader::Limine),
-            ("refind", BootLoader::Refind),
-        ]
-        .into_iter()
-        .find(|(known, _)| name.contains(known))
-        .map(|(_, loader)| loader);
+        return known(&name);
     }
 
-    // The others always tell their name, or need UEFI to start. GRUB puts the path of the kernel
-    // before its options, and Limine does not.
+    // Not every one tells its name. GRUB puts the path of the kernel before its options.
     let options = fs::read_to_string(root.join("proc/cmdline")).ok();
     let by_grub = options.map(|options| options.starts_with("BOOT_IMAGE="));
     // Only root may look into the folder.
@@ -64,22 +57,63 @@ pub fn boot_loader(root: &Path) -> Option<BootLoader> {
         .iter()
         .any(|folder| root.join(folder).is_dir());
     let has_limine = !limine_files(root).is_empty();
-    match (has_grub, has_limine) {
-        (true, false) if by_grub != Some(false) => Some(BootLoader::Grub),
-        (false, true) if by_grub != Some(true) => Some(BootLoader::Limine),
-        // GRUB was replaced, and its files stayed. The other way round is not sure, as the
-        // options can be copied from one to the other.
-        (true, true) if by_grub == Some(false) => Some(BootLoader::Limine),
-        _ => None,
+    match (by_grub, boot_entry(root)) {
+        // It is not sure, as the options can be copied from GRUB to the other one, or the other
+        // one can start GRUB.
+        (Some(true), Some(other)) if other != BootLoader::Grub => None,
+        (Some(true), _) => (has_grub && !has_limine).then_some(BootLoader::Grub),
+        // GRUB was replaced, and its files and its entry can stay.
+        (_, Some(other)) if other != BootLoader::Grub => Some(other),
+        (Some(false), _) => has_limine.then_some(BootLoader::Limine),
+        // Without the options of the kernel, the files count if there is one.
+        (None, _) => match (has_grub, has_limine) {
+            (true, false) => Some(BootLoader::Grub),
+            (false, true) => Some(BootLoader::Limine),
+            _ => None,
+        },
     }
+}
+
+/// The boot loader whose name is in a text in lower case.
+fn known(text: &str) -> Option<BootLoader> {
+    [
+        ("refind", BootLoader::Refind),
+        ("systemd-boot", BootLoader::SystemdBoot),
+        ("limine", BootLoader::Limine),
+        ("grub", BootLoader::Grub),
+    ]
+    .into_iter()
+    .find(|(name, _)| text.contains(name))
+    .map(|(_, loader)| loader)
+}
+
+/// The boot loader in the entry that UEFI started, which has its name and the path of its file,
+/// such as `\EFI\refind\refind_x64.efi`.
+fn boot_entry(root: &Path) -> Option<BootLoader> {
+    let variable = |name: &str| {
+        let file = format!("{VARIABLES}/{name}-8be4df61-93ca-11d2-aa0d-00e098032b8c");
+        fs::read(root.join(file)).ok()
+    };
+    // Some flags, and then its number, with the low byte first.
+    let [.., low, high] = variable("BootCurrent")?[..] else {
+        return None;
+    };
+    let entry = variable(&format!("Boot{high:02X}{low:02X}"))?;
+    known(&text_of(&entry))
 }
 
 /// The name that the boot loader gives to itself, in lower case.
 fn loader_info(root: &Path) -> Option<String> {
-    let bytes = fs::read(root.join(LOADER_INFO)).ok()?;
-    // Some flags, and then text of two bytes for each letter.
-    let name: Vec<u8> = bytes.into_iter().filter(|byte| *byte != 0).collect();
-    Some(String::from_utf8_lossy(&name).to_lowercase())
+    let name = text_of(&fs::read(root.join(LOADER_INFO)).ok()?);
+    // Linux 7.4 writes its own one if the boot loader did not.
+    (!name.contains("linux efi stub")).then_some(name)
+}
+
+/// The text of a variable of UEFI, in lower case. It has two bytes for each letter, and other
+/// things before and after it.
+fn text_of(variable: &[u8]) -> String {
+    let bytes: Vec<u8> = variable.iter().copied().filter(|byte| *byte != 0).collect();
+    String::from_utf8_lossy(&bytes).to_lowercase()
 }
 
 /// The files with the settings of Limine, which are also its menu.
@@ -146,11 +180,73 @@ mod tests {
         assert_eq!(found("syslinux", &[BY_GRUB]), None);
     }
 
+    /// As UEFI keeps a text.
+    fn wide(text: &str) -> String {
+        text.chars().flat_map(|c| [c, '\0']).collect()
+    }
+
+    /// The boot loader of a system with UEFI that started this entry, from the two new VMs and
+    /// others. The entry before it is for GRUB.
+    fn with_entry(name: &str, entry: &str, files: &[(&str, &str)]) -> Option<BootLoader> {
+        let file = |name: &str| format!("{VARIABLES}/{name}-8be4df61-93ca-11d2-aa0d-00e098032b8c");
+        let entry = format!("\u{1}\0\0\0l\0{}\0\0\u{4}", wide(entry));
+        let old = wide("Old \\EFI\\old\\grubx64.efi");
+        let stub = format!("\u{6}\0\0\0{}", wide("Linux EFI stub 7.4.0-6-cachyos"));
+        let (current, used, other) = (file("BootCurrent"), file("Boot000A"), file("Boot0009"));
+        let mut all = vec![
+            (current.as_str(), "\u{6}\0\0\0\n\0"),
+            (&used, &entry),
+            (&other, &old),
+            (LOADER_INFO, &stub),
+        ];
+        all.extend(files);
+        found(name, &all)
+    }
+
+    #[test]
+    fn reads_the_entry_that_uefi_started() {
+        let refind = "rEFInd Boot Manager \\EFI\\refind\\refind_x64.efi";
+        let fedora = "Fedora \\EFI\\fedora\\shimx64.efi";
+        let limine = "Limine \\EFI\\limine\\limine_x64.efi";
+        let grub = "GRUB \\EFI\\GRUB\\grubx64.efi";
+        let by_refind = (
+            "proc/cmdline",
+            "quiet rw initrd=\\initramfs-linux-cachyos.img\n",
+        );
+        for (name, entry, files, loader) in [
+            ("refind", refind, vec![by_refind], Some(BootLoader::Refind)),
+            (
+                "refind-old-grub",
+                refind,
+                vec![by_refind, GRUB],
+                Some(BootLoader::Refind),
+            ),
+            (
+                "uefi-limine",
+                limine,
+                vec![BY_LIMINE, GRUB],
+                Some(BootLoader::Limine),
+            ),
+            (
+                "uefi-grub",
+                grub,
+                vec![BY_GRUB, GRUB],
+                Some(BootLoader::Grub),
+            ),
+            ("shim", fedora, vec![BY_GRUB, GRUB], Some(BootLoader::Grub)),
+            // rEFInd started GRUB, or got a copy of its options.
+            ("refind-to-grub", refind, vec![BY_GRUB, GRUB], None),
+            // The entry of GRUB can start something else.
+            ("grub-to-stub", grub, vec![by_refind, GRUB], None),
+        ] {
+            assert_eq!(with_entry(name, entry, &files), loader, "{name}");
+        }
+    }
+
     #[test]
     fn believes_what_the_boot_loader_says() {
         let says = |name: &str, text: &str| {
-            let wide: String = text.chars().flat_map(|c| [c, '\0']).collect();
-            let info = format!("\u{6}\0\0\0{wide}\0\0");
+            let info = format!("\u{6}\0\0\0{}\0\0", wide(text));
             found(name, &[GRUB, BY_GRUB, (LOADER_INFO, &info)])
         };
         for (name, text, loader) in [
